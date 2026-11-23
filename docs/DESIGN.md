@@ -1,0 +1,598 @@
+# LoopServe — Plan, Design and Low-Level Design
+
+LoopServe is a text-to-SQL service with a full delivery loop around it. A user asks
+a question in English about a university database. A small LLM writes the SQL. The
+service checks that the SQL is safe, runs it read-only, and returns the rows.
+
+Around that service sits a DevOps pipeline:
+
+```
+commit → Jenkins → tests → image → GitOps → canary → automatic rollback
+```
+
+The same pipeline also ships **model updates** (LoRA adapters), not only code updates.
+Every request is observable by version in Kibana and Grafana.
+
+> Status legend: ✅ built and verified · 🚧 in progress · 📋 planned
+
+---
+
+## 1. Goals and scope
+
+| Goal | How LoopServe meets it |
+|---|---|
+| A real workload worth operating | An LLM inference service with measurable quality (execution accuracy), latency, and safety outcomes |
+| Push-to-production in one loop | A GitHub webhook triggers Jenkins: test → build → scan → push → bump the image tag in `deploy/` → Argo CD sync → canary |
+| Unsafe releases never reach all users | Argo Rollouts canary gated by Prometheus SLOs **and** a golden-question accuracy Job, with automatic rollback |
+| Model updates ship like code | Training → offline gate → signed adapter in MinIO → deploy-commit → the same canary |
+| Everything reproducible | Pinned images and dependencies, a deterministic dataset with hashes, JCasC for Jenkins, Ansible for the platform |
+
+**Out of scope:**
+- Multi-node production clusters.
+- GPU inference. Serving is CPU llama.cpp; the laptop GPU is used only for training.
+- Arbitrary user databases. The schema is fixed and versioned.
+
+### 1.1 Grading map (CSE 816)
+
+| Rubric item | Marks | LoopServe component | Status |
+|---|---|---|---|
+| Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | 📋 |
+| Change visible after refresh | ↑ | Release note in the UI and the `/api/version` header (`app_version`, `revision`) | ✅ (UI) / 📋 (pipeline) |
+| Logs in ELK + Kibana dashboard | ↑ | JSON logs → Filebeat → Elasticsearch → Kibana dashboard | ✅ (logs) / 📋 (ELK) |
+| Docker Compose | ↑ | Local stack (`docker-compose.yml`) and host infra stacks (ELK, Jenkins, MLflow/MinIO) | ✅ / 📋 |
+| Ansible | ↑ / 3 | Roles that provision the whole platform | 📋 |
+| Kubernetes | ↑ | kind cluster, Helm chart, Argo Rollouts | 📋 |
+| Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | 📋 |
+| Innovation | 2 | ML-aware canary (golden-question analysis), signed model artifacts, version-labelled telemetry, verifiable-reward self-training | 📋 |
+| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, MLflow lineage, adapter registry | ✅ (training) / 📋 (MLflow server, registry) |
+
+---
+
+## 2. Constraints and key decisions
+
+**Environment.** One Windows 11 laptop runs everything: Docker Desktop on WSL2, 15 GB RAM,
+an RTX 4070 Laptop GPU with 8 GB, and a Ryzen 7 with 8 cores. RAM is the scarce resource,
+and every component below has a memory budget (§7.15).
+
+| # | Decision | Alternatives | Why |
+|---|---|---|---|
+| D1 | **One Git repo.** Argo CD watches only `deploy/`. Jenkins skips commits that touch only `deploy/`/`docs/`, commits by `loopserve-bot`, and `[skip ci]` | App repo + config repo | One place to grade and review. Loop prevention is explicit and cheap. |
+| D2 | **Qwen2.5-Coder-0.5B-Instruct (Q8_0 GGUF) on the llama.cpp server**, pinned to `b12627`, as a **sidecar** | vLLM, Ollama, HF pipeline in-process | Runs on CPU at ~0.5 s p50. Has an OpenAI-compatible API, a native `--lora`, Prometheus `--metrics`, and prompt caching. The sidecar keeps the API image small (~200 MB). |
+| D3 | **Defence in depth for SQL**: AST guard + read-only connection + SQLite authorizer + timeout + row cap | Trust the model / regex filters | A model can always emit `DROP TABLE`. Each layer is tested on its own. |
+| D4 | **Execution accuracy** (compare result sets), not string match | Exact match, BLEU | Many SQL strings are correct. Only results matter to the user. |
+| D5 | **Template-generated dataset** from a deterministic DB, with held-out templates | Spider/BIRD | Small enough to train and evaluate on a laptop. No leakage by construction. Unseen templates measure generalisation. |
+| D6 | **Rejection sampling (expert iteration) + LoRA SFT** | RLHF/PPO/GRPO | The reward (result match) is verifiable and cheap. SFT on verified samples is stable and fits in 8 GB. |
+| D7 | **Containerised Jenkins with JCasC** on port 8090 | The native Jenkins already on port 8080 | Reproducible from the repo, provisioned by Ansible, Linux `sh` steps, host Docker via socket. |
+| D8 | **kind** (single node) + ingress-nginx | minikube, Docker Desktop k8s | Declarative cluster config, port mappings, easy to recreate. |
+| D9 | **Argo Rollouts canary with NGINX traffic splitting** | Plain Deployment, Flagger | Weight-based canary with AnalysisTemplates (Prometheus + Job), first-class abort/rollback. |
+| D10 | **ELK on the host via Docker Compose**; Filebeat as a DaemonSet in kind | ELK inside k8s | Satisfies the Docker Compose requirement and keeps the ~2.5 GB Elasticsearch/Kibana outside the cluster's budget. |
+| D11 | **Ansible runs from a container** (`ansible-core` + collections + kubectl/helm) | WSL Ubuntu | No Linux distro needed on the laptop. Same tool versions for everyone. |
+| D12 | **Everything on the laptop**, including training on its GPU | Remote GPU cluster | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
+| D13 | **Model artifacts in MinIO**, never in Git. Adapters are signed with Cosign | Git LFS, baked into images | Large binaries stay out of Git. Signature and sha256 are verified at pod start. |
+
+---
+
+## 3. Architecture (high-level design)
+
+```mermaid
+flowchart LR
+  dev[Developer] -->|git push| gh[(GitHub<br/>SPE_Project)]
+  gh -->|webhook via ngrok| jenkins[Jenkins<br/>JCasC, :8090]
+  jenkins -->|docker build --target test| tests[ruff + pytest]
+  jenkins -->|push :sha| hub[(Docker Hub)]
+  jenkins -->|bot commit: bump tag in deploy/| gh
+  vault[Vault] -.->|Docker Hub / GitHub creds| jenkins
+
+  subgraph kind[kind cluster]
+    argocd[Argo CD] -->|sync deploy/| rollout
+    subgraph rollout[Rollout: loopserve]
+      direction TB
+      init[init: fetch base model + adapter<br/>sha256 + cosign verify] --> api[api: FastAPI<br/>guard + executor]
+      api <-->|/v1/chat/completions| llm[llama-server sidecar<br/>Qwen 0.5B + LoRA]
+    end
+    ingress[ingress-nginx<br/>canary weights] --> rollout
+    rollouts[Argo Rollouts] -->|AnalysisRun| analysis[golden-question Job<br/>+ Prometheus SLOs]
+    prom[Prometheus] -->|scrape /metrics| rollout
+    grafana[Grafana] --> prom
+    filebeat[Filebeat DaemonSet] -->|container logs| es
+    hpa[HPA] --> rollout
+    vaultagent[Vault Agent Injector] -.-> init
+  end
+
+  gh -->|watch deploy/| argocd
+  hub -->|pull| rollout
+  user[User browser] --> ingress
+
+  subgraph host[Host Docker Compose]
+    es[Elasticsearch] --> kibana[Kibana]
+    minio[(MinIO<br/>models + adapters)]
+    mlflow[MLflow] --> minio
+  end
+  init -->|download| minio
+
+  subgraph train[Training on the laptop GPU]
+    pipeline[train.pipeline<br/>sample → verify → LoRA → gate → GGUF]
+  end
+  pipeline -->|adapter + metadata + sig| minio
+  pipeline -->|params, metrics, lineage| mlflow
+```
+
+### 3.1 Where things run
+
+| Component | Runs in | Exposed at | Status |
+|---|---|---|---|
+| LoopServe API + llama-server | Docker Compose (dev) / kind Rollout (prod-like) | `localhost:8000` / ingress host | ✅ / 📋 |
+| Jenkins (+ ngrok tunnel) | Host Docker Compose | `localhost:8090`, public ngrok URL for the webhook | 📋 |
+| Elasticsearch + Kibana | Host Docker Compose | `localhost:9200`, `localhost:5601` | 📋 |
+| MinIO + MLflow | Host Docker Compose | `localhost:9001` (console), `localhost:5000` | 📋 |
+| Argo CD, Argo Rollouts, ingress-nginx, Prometheus, Grafana, Vault, metrics-server, Filebeat | kind | ingress hosts | 📋 |
+| Training | `docker run --gpus all loopserve-train:gpu` | — | ✅ |
+
+The host Compose stacks join the `kind` Docker network, so pods reach them by container
+name (for example `http://loopserve-minio:9000`) without host port tricks.
+
+### 3.2 Request flow
+
+```mermaid
+sequenceDiagram
+  participant U as User / UI
+  participant A as API (FastAPI)
+  participant L as llama-server
+  participant G as SQL guard
+  participant D as SQLite (read-only)
+  U->>A: POST /api/query {question}
+  A->>L: chat completion (schema prompt, T=0, cache_prompt)
+  L-->>A: text
+  A->>A: extract_sql(text)
+  A->>G: validate_sql(sql)
+  alt invalid or unsafe
+    G-->>A: category + reason
+    A-->>U: status=invalid_sql / unsafe_sql (never executed)
+  else ok
+    A->>D: execute (authorizer, timeout, row cap)
+    D-->>A: rows / error / timeout
+    opt SELF_REPAIR and (invalid_sql or execution_error)
+      A->>L: repair prompt (question, bad SQL, error)
+      A->>D: re-validate + execute once
+    end
+    A-->>U: status, sql, columns, rows, timings, served_by
+  end
+  Note over A: one JSON log line + Prometheus metrics per request, labelled with version
+```
+
+### 3.3 CI/CD flow (code change)
+
+```mermaid
+sequenceDiagram
+  participant Dev
+  participant GH as GitHub
+  participant J as Jenkins
+  participant DH as Docker Hub
+  participant CD as Argo CD
+  participant R as Argo Rollouts
+  Dev->>GH: push to main
+  GH->>J: webhook (ngrok)
+  J->>J: skip if bot / [skip ci] / only deploy/ or docs/
+  J->>J: docker build --target test (ruff + pytest + coverage)
+  J->>J: docker build --target runtime, Trivy scan
+  J->>DH: push loopserve-api:<sha>
+  J->>GH: loopserve-bot commit "deploy: api <sha> [skip ci]"
+  GH-->>CD: deploy/ changed
+  CD->>R: apply new Rollout spec
+  R->>R: 20% canary → analysis → 50% → analysis → 100%
+  alt analysis fails
+    R->>R: abort, traffic back to stable (automatic rollback)
+  end
+  J->>CD: wait for Healthy/Synced, smoke-test /api/version == <sha>
+```
+
+### 3.4 Model update flow (MLOps loop)
+
+1. Run `Jenkinsfile.train` by hand, or `train.pipeline` directly, on the laptop GPU.
+2. **Rejection sampling:** the current champion samples k=8 SQL candidates per training
+   question. A candidate is kept only if its result set equals the gold result.
+3. **LoRA SFT** on gold + verified samples (prompt tokens masked).
+4. **Offline gate** on the held-out test split. The candidate must:
+   - reach accuracy ≥ 0.60,
+   - be no more than 1 point worse than the champion,
+   - keep the invalid-SQL rate ≤ 0.15.
+
+   Exit code 2 means the gate failed and nothing is published.
+5. **Publish:**
+   - Export the adapter to GGUF.
+   - Write `adapters/<version>/{adapter.gguf, adapter.gguf.sig, metadata.json}` to MinIO.
+   - Log params, metrics and lineage to MLflow.
+6. A **deploy commit** sets `adapter.version` in `deploy/`. The rollout uses the same
+   canary, and the golden-question Job measures the adapter **as served** (quantized base
+   + LoRA on CPU).
+7. If the golden accuracy drops below the threshold, the rollout aborts and stable keeps serving.
+
+`--degrade 0.6` builds a deliberately bad adapter (shuffled labels) to demo step 7.
+
+### 3.5 Observability
+
+| Signal | Path | Used for |
+|---|---|---|
+| Logs | stdout JSON → Filebeat (decode JSON) → Elasticsearch `loopserve-*` → Kibana | Per-request debugging by `request_id`; dashboard of statuses, unsafe attempts, latency by version |
+| Metrics | `/metrics` → ServiceMonitor → Prometheus → Grafana | SLO dashboard, canary analysis, HPA view |
+| Version identity | `app_version`, `adapter_version`, `revision` on every log line, metric and response header | Comparing canary vs stable side by side |
+
+---
+
+## 4. Repository layout
+
+```
+loopserve/            FastAPI service, SQL safety, LLM client, evaluation harness   ✅
+  static/             single-page UI                                                ✅
+scripts/              deterministic DB + dataset generation                         ✅
+data/                 university.db, splits/*.jsonl, manifest.json (hashes)         ✅
+tests/                pytest suite (78 tests)                                       ✅
+train/                rejection sampling + LoRA pipeline, training image            ✅
+Dockerfile            base → test → runtime (multi-stage)                           ✅
+docker-compose*.yml   local stack: api + llama-server (+ adapter overlay)           ✅
+Jenkinsfile           CI/CD pipeline                                                📋
+Jenkinsfile.train     training → gate → publish pipeline                            📋
+deploy/               GitOps source of truth, the ONLY path Argo CD watches         📋
+  charts/loopserve/   Helm chart: Rollout, Services, Ingress, HPA, AnalysisTemplates, ServiceMonitor
+  env/local/values.yaml   image tag + adapter version (bumped by loopserve-bot)
+  argocd/             Argo CD Application(s)
+infra/                host-side Compose stacks (jenkins, elk, mlops), kind config, platform values  📋
+ansible/              playbooks + roles that provision the platform                📋
+docs/                 this document, runbooks, screenshots                          ✅
+```
+
+---
+
+## 5. Low-level design: application
+
+### 5.1 Modules
+
+| Module | Responsibility | Key interface |
+|---|---|---|
+| `config.py` | Typed, frozen settings from env vars | `Settings`, `get_settings()`, `Settings.served_by()` |
+| `schema.py` | DDL, prompt schema, schema hash | `SCHEMA_DDL`, `SCHEMA_TABLES`, `ALL_COLUMNS`, `schema_version()`, `prompt_schema()` |
+| `prompts.py` | Chat prompts and SQL extraction from model text | `build_messages(q)`, `build_repair_messages(q, sql, err)`, `extract_sql(text)` |
+| `llm.py` | Model-server client (real and fake) | `LLMClient` protocol: `generate`, `repair`, `ready`; `LlamaServerClient`, `FakeLLMClient`, `make_client()` |
+| `sql_guard.py` | Static SQL validation on the sqlglot AST | `validate_sql(sql) -> GuardResult(ok, sql, category, reason)` |
+| `executor.py` | Read-only, time- and row-bounded execution | `execute_readonly(sql, db, timeout_ms, max_rows) -> QueryResult`; raises `QueryTimeout`, `QueryError` |
+| `scoring.py` | Result-set comparison, SQL normalisation | `results_match(pred, gold, ordered)`, `has_top_level_order_by(sql)`, `normalize_sql(sql)` |
+| `metrics.py` | Prometheus registry and metric objects | `REQUESTS`, `REQUEST_LATENCY`, `INFERENCE_LATENCY`, `SQL_EXECUTION_LATENCY`, `SELF_REPAIRS`, `BUILD_INFO` |
+| `logging_utils.py` | JSON log formatter, uvicorn integration | `configure_logging(level, static_fields)` |
+| `api.py` | HTTP app factory and the request pipeline | `create_app(settings=None, llm=None)` |
+| `evaluation.py` | Evaluation harness + quality-gate CLI (offline, CI, canary) | `evaluate(examples, predict)`, `check_thresholds(report, ...)` |
+
+### 5.2 HTTP API
+
+| Method | Path | Response |
+|---|---|---|
+| `GET` | `/` | UI (static) |
+| `GET` | `/healthz` | `200 {"status":"ok"}`, liveness only, no dependencies |
+| `GET` | `/readyz` | `200` / `503 {"ready", "checks": {"database", "model"}}`, readiness (DB opens, llama-server `/health`) |
+| `GET` | `/metrics` | Prometheus exposition |
+| `GET` | `/api/version` | `app_version`, `adapter_version`, `revision`, `model_name`, `pod`, `schema_version` |
+| `POST` | `/api/query` | See below |
+
+`POST /api/query`:
+
+- **Request body:** `{"question": str (3–500 chars)}`. A malformed body returns `422`.
+- **Response fields:** `request_id`, `question`, `status`, `error`, `sql`, `columns`, `rows`,
+  `truncated`, `repaired`, `timings_ms{total, inference, sql}`, `served_by{...}`.
+
+| `status` | HTTP | Meaning |
+|---|---|---|
+| `ok` | 200 | SQL validated and executed |
+| `invalid_sql` | 200 | Unparseable, not a SELECT, or unknown table/column. Not executed |
+| `unsafe_sql` | 200 | Write/DDL/PRAGMA/ATTACH, multiple statements, system tables, forbidden functions. Not executed |
+| `execution_error` | 200 | Valid by static checks but SQLite rejected it |
+| `timeout` | 200 | Exceeded `SQL_TIMEOUT_MS` |
+| `model_error` | 503 (500 if injected) | llama-server unreachable or failed. **The only status counted as a server error in SLOs** |
+
+**Headers on every response:**
+- `X-Request-ID`: the incoming value is propagated if present.
+- `X-LoopServe-App-Version`, `X-LoopServe-Adapter`, `X-LoopServe-Revision`.
+
+### 5.3 Configuration (env vars)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DB_PATH` | `data/university.db` | Opened with `mode=ro` |
+| `MAX_ROWS` / `SQL_TIMEOUT_MS` | `200` / `2000` | Executor bounds |
+| `LLM_BACKEND` | `llama` | `fake` for tests |
+| `LLM_URL` / `LLM_TIMEOUT_S` / `MAX_NEW_TOKENS` | `http://localhost:8080` / `60` / `200` | |
+| `SELF_REPAIR` | `false` | One retry on `invalid_sql` / `execution_error` (+1.4 pt accuracy, +400 ms p95) |
+| `APP_VERSION`, `MODEL_NAME`, `ADAPTER_VERSION`, `REVISION`, `POD_NAME` | | Version identity. In k8s, `REVISION` = Rollouts pod-template hash via the downward API |
+| `LOG_LEVEL`, `LOG_QUESTIONS` | `INFO`, `true` | Question text can be dropped from logs |
+| `FAULT_LATENCY_MS`, `FAULT_ERROR_RATE` | `0` | **Demo only.** Simulates a bad release for the rollback demo |
+
+### 5.4 SQL safety layers
+
+| Layer | Mechanism | Blocks |
+|---|---|---|
+| 1. Static guard | `sqlglot.parse(read="sqlite")`, then AST walk | More than one statement; any Insert/Update/Delete/Drop/Create/Alter/Pragma/Attach/Command node; a root other than SELECT/set-operation; tables outside the schema or CTEs; `sqlite_*` tables; schema-qualified names; unknown columns; `load_extension`, `readfile`, `writefile`, `edit`, `fts3_tokenizer`, `randomblob`, `zeroblob` |
+| 2. Connection | `file:...?mode=ro` URI + `PRAGMA query_only=ON` | Any write, even if layer 1 is bypassed (tested) |
+| 3. Authorizer | `sqlite3.set_authorizer`: allow only SELECT/READ (schema tables, CTEs)/FUNCTION (not forbidden)/RECURSIVE | Reading `sqlite_master`, every other action code |
+| 4. Resource bounds | Progress handler deadline (every 1,000 VM ops) + `fetchmany(max_rows + 1)` | Runaway recursive CTEs, huge result sets |
+
+### 5.5 Telemetry contract
+
+**Prometheus metrics.** All carry the labels `app_version`, `adapter_version`, `revision`.
+
+| Metric | Type | Extra labels |
+|---|---|---|
+| `loopserve_requests_total` | counter | `status` |
+| `loopserve_request_latency_seconds` | histogram (0.05–30 s) | |
+| `loopserve_inference_latency_seconds` | histogram | |
+| `loopserve_sql_execution_seconds` | histogram (1 ms–2 s) | |
+| `loopserve_self_repairs_total` | counter | `outcome` = fixed/failed |
+| `loopserve_build_info` | gauge = 1 | `model_name`, `schema_version` |
+
+llama-server's own `--metrics` (tokens/s, KV-cache usage) are scraped as well.
+
+**Log event.** One JSON line per request, written to stdout:
+
+```json
+{"@timestamp": "...", "level": "INFO", "logger": "loopserve.api", "message": "query",
+ "event": "query", "request_id": "...", "status": "ok", "http_status": 200,
+ "question": "...", "sql": "...", "rows": 12, "repaired": false,
+ "latency_ms": 612.4, "inference_ms": 540.1, "sql_ms": 1.3,
+ "prompt_tokens": 701, "completion_tokens": 38,
+ "app_version": "...", "adapter_version": "...", "revision": "...", "pod": "..."}
+```
+
+### 5.6 Data
+
+**Database** (`scripts/build_db.py`, seed 816; content sha256 is pinned in a test):
+
+| Table | Rows | Notes |
+|---|---|---|
+| departments | 8 | Unique names, building, budget |
+| instructors | 42 | Distinct salaries (no ties at LIMIT boundaries) |
+| students | 420 | Distinct 3-decimal GPAs; ~5% have no enrollments |
+| courses | 46 | Two courses have a NULL instructor (tests outer joins) |
+| enrollments | 2,042 | PK (student, course); Fall 2025 grades are NULL (in progress) |
+
+**Dataset** (`scripts/make_dataset.py`): 52 question templates across categories (simple
+filter, aggregation, group-by, join, multi-join, subquery, ordering/limit, NULL handling,
+set operations). Each template has several paraphrases and parameter sets.
+
+- **Instance filter:** an instance is kept only if its gold SQL passes the guard, executes,
+  returns 1–200 rows, has no tie at the LIMIT boundary, and its normalised SQL is unique.
+- **Splits are made by instance** (70/10/20), so paraphrases of one instance never cross
+  splits. Train keeps every paraphrase; dev and test keep one.
+- **5 templates are held out entirely** and appear only in test. They measure
+  generalisation (`accuracy_unseen_templates`).
+
+| Split | Examples | Notes |
+|---|---|---|
+| train | 349 | All paraphrases |
+| dev | 23 | |
+| test | 70 | 21 from unseen templates |
+| golden | 30 | ⊂ test, round-robin by category (9 unseen). Used by the canary Job |
+
+`data/manifest.json` stores the sha256 of every split, the DB hash and the schema version.
+Tests fail if anything drifts or leaks.
+
+### 5.7 Evaluation and gates
+
+**Execution accuracy:** the predicted rows equal the gold rows.
+
+- Comparison is a multiset, unless the gold query has a top-level `ORDER BY`, in which case order counts.
+- Column order is tolerated.
+- Floats are rounded to 4 decimal places.
+- Gold results are computed with the same executor.
+
+`python -m loopserve.evaluation` reports:
+- accuracy (overall, seen and unseen templates, by category),
+- exact match,
+- valid / invalid / unsafe / model-error rates,
+- latency p50 / p95 / mean,
+- per-example rows.
+
+It exits with code 1 if a threshold fails. The same CLI is used in three places:
+
+| Where | Target | Gate |
+|---|---|---|
+| Baseline / manual | `--target api` or `llm` | Report only |
+| Offline training gate (`train.pipeline`) | HF model on GPU, candidate vs champion | min accuracy 0.60, max drop 0.01, max invalid 0.15 |
+| Canary AnalysisTemplate (Job) | `--target api --url http://loopserve-canary:8000 --split golden` | Min golden accuracy and max invalid rate, calibrated from the stable version (📋) |
+
+### 5.8 Training pipeline (`train/`)
+
+| Step | Code | Output in `train/outputs/<version>/` |
+|---|---|---|
+| Provenance | `common.git_sha`, data/schema hashes, seed | `metadata.json` |
+| Rejection sampling (k=8, T=0.8, top-p 0.95) | `sample_candidates.rejection_sample` | `candidates.jsonl`, `sampling_stats.json` (acceptance rate, pass@k) |
+| SFT set (gold + ≤2 distinct verified samples per question) | `build_sft_rows` | `sft.jsonl` |
+| LoRA (r=16, α=32, dropout 0.05, all attention + MLP projections; 3 epochs, lr 2e-4, batch 4 × accum 4) | `train_lora.train_lora` | `adapter/`, `train_log.json` |
+| Champion vs candidate on test (greedy) | `evaluation.evaluate` | `eval_champion.json`, `eval_candidate.json` |
+| Gate | `evaluation.check_thresholds` | `gate.json`, exit 0 or 2 |
+| GGUF export (pinned llama.cpp `convert_lora_to_gguf.py`, f16) | `pipeline.export_gguf` | `adapter.gguf` (~18 MB) |
+| Tracking | `mlflow_log.log_run` (if `MLFLOW_TRACKING_URI` is set) | MLflow run |
+
+**Version names:**
+- Adapters: `aYYYYMMDD-HHMM` (UTC), with a `-smoke` or `-degraded` suffix where it applies.
+- Images: tagged with the git short SHA.
+
+---
+
+## 6. Low-level design: platform
+
+### 6.1 Container images
+
+| Image | Base | Contents | Size |
+|---|---|---|---|
+| `loopserve-api` (target `runtime`) | python:3.12-slim | App + DB, non-root uid 10001, `HEALTHCHECK /healthz` | ~200 MB |
+| target `test` | same `base` stage | + dev deps, tests; `ruff check && pytest --cov` run **during the build** | CI only |
+| `ghcr.io/ggml-org/llama.cpp:server-b12627` | upstream, pinned | llama-server | — |
+| `loopserve-train:gpu` / `:cpu` | python:3.12-slim + torch 2.15 (cu132 / cpu) | Training deps, pinned llama.cpp source for the GGUF converter | 7.0 / 2.4 GB |
+
+### 6.2 Kubernetes objects (Helm chart `deploy/charts/loopserve`) 📋
+
+| Object | Spec highlights |
+|---|---|
+| `Rollout loopserve` | Canary strategy; `trafficRouting.nginx` (stable Ingress); `canaryService` / `stableService`; steps `setWeight 20 → analysis → setWeight 50 → pause 2m → analysis → 100`; background analysis on SLOs |
+| Pod: init `fetch-models` | Downloads the base GGUF and `adapters/<v>/adapter.gguf` from MinIO into an `emptyDir`; verifies sha256 and `cosign verify-blob`. MinIO creds come from the Vault Agent Injector |
+| Pod: `api` container | Image `loopserve-api:<sha>`. Env from values plus the downward API (`POD_NAME`, `REVISION` ← label `rollouts-pod-template-hash`). Probes on `/healthz` and `/readyz` |
+| Pod: `llm` sidecar | `llama-server -m /models/base.gguf [--lora /models/adapter.gguf] --metrics -c 4096 -np 2 -t 2`. Probe on `/health` |
+| `Service loopserve-stable` / `loopserve-canary` | Port 8000. Selectors managed by Rollouts |
+| `Ingress loopserve` | ingress-nginx host rule. Rollouts creates the canary ingress with weights |
+| `AnalysisTemplate golden-accuracy` | Job running `python -m loopserve.evaluation --split golden --target api --url http://loopserve-canary:8000 --min-accuracy … --max-invalid-rate …` |
+| `AnalysisTemplate slo` | Prometheus: error ratio `sum(rate(loopserve_requests_total{status="model_error",revision="{{args.revision}}"}[2m])) / sum(rate(loopserve_requests_total{revision="{{args.revision}}"}[2m])) < 0.05`; p95 `histogram_quantile(0.95, …) < 3s` |
+| `HorizontalPodAutoscaler` | `scaleTargetRef: Rollout/loopserve`, CPU 70%, min 1, max 3 |
+| `ServiceMonitor` | Scrapes `api:8000/metrics` and `llm:8080/metrics` |
+| `Deployment loadgen` (optional) | Steady trickle of golden questions, so SLO analysis and HPA have traffic during demos |
+
+### 6.3 Jenkins pipelines 📋
+
+**`Jenkinsfile`** (multibranch or pipeline-from-SCM, GitHub webhook):
+
+| Stage | Action |
+|---|---|
+| Guard | Stop as `NOT_BUILT` if the author is `loopserve-bot`, the message has `[skip ci]`, or every changed file is under `deploy/` or `docs/` |
+| Test | `docker build --target test .`, which runs lint + unit tests + coverage inside the build |
+| Build | `docker build --target runtime --build-arg APP_VERSION=<ver>-<sha> -t <hub>/loopserve-api:<sha> .` |
+| Scan | Trivy image scan; fail on fixable CRITICAL |
+| Push | Docker Hub login with credentials read from Vault |
+| Deploy (GitOps) | Update `deploy/env/local/values.yaml` (`image.tag: <sha>`); commit as `loopserve-bot` with `[skip ci]`; push with a GitHub token from Vault |
+| Verify | Wait for the Argo CD app to be Synced/Healthy and the Rollout to be complete; `curl /api/version` must report `<sha>` |
+
+**`Jenkinsfile.train`** (manual, parameters: `DEGRADE`, `PUBLISH`):
+1. Build `loopserve-train:gpu`.
+2. `docker run --gpus all`.
+3. Archive the reports.
+4. If the gate passes: upload to MinIO, `cosign sign-blob`, log to MLflow, and bump `adapter.version` with a bot commit.
+
+### 6.4 Secrets (Vault) 📋
+
+| Path | Consumer | Auth method |
+|---|---|---|
+| `secret/loopserve/dockerhub` | Jenkins (push) | AppRole (Jenkins Vault plugin) |
+| `secret/loopserve/github` | Jenkins (bot commits) | AppRole |
+| `secret/loopserve/minio` | Rollout init container (model fetch), training publish | Kubernetes auth (Agent Injector) / AppRole |
+| `secret/loopserve/cosign` | Training publish (sign); the public key is in a ConfigMap | AppRole |
+
+No secret is committed. Local bootstrap values live in a gitignored `.env`, from which
+Ansible seeds Vault once.
+
+### 6.5 Ansible roles 📋
+
+Ansible runs from a container (`infra/ansible`), with the Docker socket and kubeconfig mounted.
+
+| Role | Does |
+|---|---|
+| `kind_cluster` | Creates the cluster from `infra/kind/cluster.yaml` (port mappings 80/443), joins the `kind` network |
+| `ingress` | ingress-nginx for kind |
+| `monitoring` | kube-prometheus-stack (Alertmanager off, small retention) + metrics-server; Grafana dashboards from ConfigMaps |
+| `argo` | Argo CD + Argo Rollouts; registers the `loopserve` Application |
+| `vault` | Vault (standalone) + Agent Injector; init/unseal; enables kv, AppRole, Kubernetes auth; writes policies and seeds secrets |
+| `elk` | Compose stack (Elasticsearch, Kibana); imports the Kibana dashboard; Filebeat DaemonSet |
+| `mlops` | MinIO + MLflow compose stack; buckets; seeds the base GGUF into MinIO |
+| `jenkins` | Jenkins image (plugins + JCasC) + ngrok; Vault AppRole credentials |
+
+`ansible-playbook site.yml` brings up everything; `--tags` brings up a single layer.
+
+### 6.6 Versioning and provenance
+
+| Artifact | Identity | Recorded in |
+|---|---|---|
+| Code / API image | git short SHA (`APP_VERSION=<semver>-<sha>`) | Image tag, `/api/version`, logs, metrics |
+| Running ReplicaSet | Rollouts pod-template hash | `revision` label on logs and metrics |
+| Adapter | `aYYYYMMDD-HHMM` + sha256 + Cosign signature | `metadata.json` (git SHA, data hashes, schema version, seed, config, metrics), MLflow, MinIO |
+| Dataset / DB | sha256 per file | `data/manifest.json`, enforced by tests |
+| Base model | Q8_0 GGUF sha256 `e1a77721…` | Compose download step / init container |
+
+### 6.7 Resource budget (laptop, Docker ≈ 10–11 GB)
+
+| Component | RAM |
+|---|---|
+| kind node: control plane, ingress, Argo CD, Argo Rollouts, Prometheus, Grafana, Vault, Filebeat | ~3 GB |
+| LoopServe pods (~1 GB each; 2–3 during canary/HPA) | ~2–3 GB |
+| Elasticsearch (heap 1 GB) + Kibana | ~2.5 GB |
+| Jenkins + a build | ~1–2 GB |
+| MinIO + MLflow | ~0.5 GB |
+
+Training (~4–6 GB) is not run while the full stack is up.
+
+---
+
+## 7. Plan and milestones
+
+| Phase | Scope | Target | Status |
+|---|---|---|---|
+| 0 | Repo, deterministic DB + dataset, SQL safety, API, UI, tests, Dockerfile, Compose stack | Nov 22 | ✅ |
+| 1 | Baseline evaluation; training pipeline; GPU smoke run on the laptop; adapter served by llama.cpp | Nov 23 | ✅ |
+| 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 🚧 |
+| 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen | **Dec 2** | 📋 |
+| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained | **Dec 6** | 📋 |
+| 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
+
+Ordering principle: the 20-mark pipeline comes first, so the ML work can slip without
+putting the core marks at risk.
+
+---
+
+## 8. Results so far
+
+Base model (no adapter), llama.cpp on CPU, test split (n=70):
+
+| Metric | Base | Base + self-repair |
+|---|---|---|
+| Execution accuracy | **0.629** | 0.643 |
+| Seen / unseen templates | 0.653 / 0.571 | — |
+| Exact match | 0.129 | — |
+| Invalid SQL rate | 0.157 | 0.114 |
+| Unsafe SQL rate | 0.000 | 0.000 |
+| Latency p50 / p95 | 548 / 998 ms | 572 / 1,401 ms |
+| Weakest categories | multi-join 0.00, join 0.55 | |
+
+Failure breakdown (26 of 70): 15 ran but returned the wrong answer, 6 were invalid SQL,
+5 were execution errors.
+
+**Training pipeline:** verified end to end on CPU and on the laptop GPU (RTX 4070, smoke
+run: 64 s). The exported adapter loads in the pinned llama-server, and the API serves it.
+
+---
+
+## 9. Testing strategy
+
+| Level | What | Where |
+|---|---|---|
+| Unit | Guard accept/reject tables, executor bounds, writes blocked without the guard, scoring, SQL extraction, prompt content | `tests/`, Docker `test` stage, Jenkins |
+| Data integrity | Manifest/DB hashes, no train↔eval leakage, golden ⊂ test, unseen templates test-only, every gold query safe and non-empty | `tests/test_dataset.py` |
+| API contract | Every status path, request-ID propagation, self-repair on/off, 503 on model failure, metrics labels, fault injection | `tests/test_api.py` with `FakeLLMClient` |
+| Model quality | Execution accuracy on test (offline) and golden (canary) | `loopserve.evaluation` |
+| Deployment | Rollout analysis, post-deploy smoke test of `/api/version` | Argo Rollouts, Jenkins |
+
+---
+
+## 10. Demo script (target)
+
+1. **Code change:** edit the release note in `loopserve/static/index.html` and push. Then:
+   - The Jenkins run goes green.
+   - A new tag appears on Docker Hub.
+   - A bot commit lands in `deploy/`.
+   - Argo CD syncs and the canary progresses.
+   - A browser refresh shows the new note and revision.
+2. **Logs:** Kibana dashboard filtered by the new `revision`; follow one `request_id`.
+3. **Bad release:** push with `FAULT_ERROR_RATE=0.5`. The SLO analysis fails, the rollout
+   aborts, and traffic returns to stable automatically.
+4. **Bad model:** deploy the `--degrade` adapter. The golden-question Job fails and the rollout aborts.
+5. **Good model:** deploy the trained adapter. Golden accuracy holds and the rollout promotes.
+   MLflow shows the lineage.
+6. **Scale:** start loadgen and watch the HPA add replicas in Grafana.
+7. **Secrets and provisioning:** the Vault UI shows secrets consumed by Jenkins and pods;
+   `ansible-playbook site.yml --tags elk` rebuilds a layer.
+
+---
+
+## 11. Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| RAM exhaustion on a 15 GB laptop | Budgets in §6.7; ES heap 1 GB; HPA max 3; training never runs alongside the full stack; Alertmanager off |
+| Webhook can't reach the laptop | ngrok tunnel; fallback: Jenkins SCM polling every 2 min |
+| Canary analysis flaps on low traffic | loadgen during demos; the golden Job sends its own traffic directly to the canary Service |
+| Fine-tuned adapter doesn't beat the base | Offline gate blocks it; the canary blocks what slips through; base remains champion |
+| GGUF adapter incompatible with the server | Converter pinned to the server build (`b12627`); verified early (smoke adapter loads and serves) |
+| CI ↔ GitOps loop | Bot author + `[skip ci]` + path filter (D1) |
+| Secrets leak to Git | Vault + gitignored `.env`; `.gitignore` covers keys and vault passwords |

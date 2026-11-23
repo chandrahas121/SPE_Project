@@ -1,0 +1,87 @@
+# LoopServe
+
+LoopServe is a text-to-SQL service with an MLOps delivery loop around it. You ask a
+question in English about a university database. A small LLM (Qwen2.5-Coder-0.5B,
+served by llama.cpp) writes the SQL. LoopServe checks the SQL, runs it read-only, and
+returns the rows.
+
+Every change, whether to the code or to the model (a LoRA adapter), is designed to go through the same path:
+
+```
+Jenkins → Docker Hub → GitOps (Argo CD) → canary (Argo Rollouts) → automatic rollback
+```
+
+Kibana and Grafana show each request labelled with the version that served it.
+
+**Design, plan and low-level design:** [docs/DESIGN.md](docs/DESIGN.md)
+
+## Status
+
+| Area | State |
+|---|---|
+| API, SQL safety, UI, dataset, evaluation harness, tests (78) | ✅ done |
+| Docker image (tests run inside the build) + Compose stack | ✅ done |
+| Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU | ✅ done |
+| Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 next (Phase 2) |
+| Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
+
+Baseline (base model, held-out test set, n=70):
+
+| Metric | Value |
+|---|---|
+| Execution accuracy | 62.9% |
+| Invalid SQL | 15.7% |
+| Unsafe SQL | 0% |
+| p95 latency (CPU) | 998 ms |
+
+## Quick start
+
+You need Docker Desktop. A first run downloads the ~530 MB model, checksum-verified.
+
+```bash
+docker compose up -d --build        # api on http://localhost:8000, llama-server on :8081
+```
+
+Open http://localhost:8000 and try "Which department has the most students?".
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/Scripts/activate      # Windows; use bin/activate on Linux/macOS
+pip install -r requirements.txt -r requirements-dev.txt
+ruff check . && pytest --cov                            # or: docker build --target test .
+```
+
+Evaluate the running stack against the held-out test split:
+
+```bash
+python -m loopserve.evaluation --split test --target api --out reports/test.json
+```
+
+Regenerate the database and dataset. The output is deterministic, and tests check its hashes.
+
+```bash
+python -m scripts.build_db && python -m scripts.make_dataset
+```
+
+## Training
+
+Training runs in Docker on the laptop GPU. See [train/README.md](train/README.md).
+
+```bash
+docker build -f train/Dockerfile -t loopserve-train:gpu .
+docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
+  -v ./train/outputs:/workspace/train/outputs loopserve-train:gpu --config train/config.yaml
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `loopserve/` | FastAPI app, SQL guard and read-only executor, llama.cpp client, metrics, JSON logging, evaluation CLI, UI |
+| `scripts/`, `data/` | Deterministic database and dataset generation, splits and manifest |
+| `tests/` | pytest suite |
+| `train/` | Training pipeline and image |
+| `docs/` | Design document |
+
+The `deploy/`, `infra/`, `ansible/` and `Jenkinsfile` are added in later phases.
