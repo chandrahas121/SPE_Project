@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Model weights and training outputs never go in Git (they live in MLflow/MinIO)
+models/
+adapters/
+train/outputs/
+*.gguf
+*.safetensors
+mlruns/
+
+# Local reports (baseline numbers are copied into docs deliberately)
+reports/
+
+# Secrets
+.env
+*.pem
+*.key
+ansible/**/vault_pass*
+
+# Course/reference PDFs are not part of the project source
+*.pdf

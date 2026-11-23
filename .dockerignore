@@ -1,0 +1,17 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.coverage
+reports/
+models/
+adapters/
+train/
+deploy/
+ansible/
+jenkins/
+infra/
+*.pdf
+*.md

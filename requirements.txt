@@ -1,0 +1,7 @@
+# Serving dependencies (pinned; the Docker image installs exactly these).
+fastapi==0.165.0
+uvicorn==0.54.0
+httpx==0.28.1
+pydantic==2.14.4
+sqlglot==30.33.0
+prometheus-client==0.26.0
