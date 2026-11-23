@@ -1,0 +1,28 @@
+{
+  "dataset_version": "v1",
+  "seed": 816,
+  "schema_version": "01f5ad6c95d6",
+  "db_content_sha256": "f4fb9c260d93395ce67aefb0fc076807555a03a4657c191e0f151270cb08385a",
+  "splits": {
+    "train": {
+      "file": "splits/train.jsonl",
+      "count": 349,
+      "sha256": "d3096594b6749d5420a19555b64a779e57f24f045da244dd3bc99f6b7a48235c"
+    },
+    "dev": {
+      "file": "splits/dev.jsonl",
+      "count": 23,
+      "sha256": "7934339f1e60f61591813dff744701f51f90bc9a68ee5c43a05b3525f321e63e"
+    },
+    "test": {
+      "file": "splits/test.jsonl",
+      "count": 70,
+      "sha256": "78597009c391e3515434e289e51964419320b93e2e3f44e7e4db8a0fce67977b"
+    },
+    "golden": {
+      "file": "splits/golden.jsonl",
+      "count": 30,
+      "sha256": "1dfbc2433999ff7161bb7617ebe3e98da1346116e34b66901619b90300eee4b2"
+    }
+  }
+}
