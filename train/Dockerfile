@@ -1,7 +1,7 @@
 # Training image. Build from the repo root:
 #   docker build -f train/Dockerfile -t loopserve-train:gpu .                     # CUDA 13.2 build of torch
 #   docker build -f train/Dockerfile --build-arg TORCH_INDEX=cpu -t loopserve-train:cpu .
-# Run on the laptop GPU (Docker Desktop + WSL2 passes the NVIDIA driver through):
+# Run on the laptop GPU (needs the NVIDIA Container Toolkit):
 #   docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 #     -v ./train/outputs:/workspace/train/outputs loopserve-train:gpu --config train/config.yaml
 FROM python:3.12-slim

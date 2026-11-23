@@ -50,8 +50,9 @@ Every request is observable by version in Kibana and Grafana.
 
 ## 2. Constraints and key decisions
 
-**Environment.** One Windows 11 laptop runs everything: Docker Desktop on WSL2, 15 GB RAM,
-an RTX 4070 Laptop GPU with 8 GB, and a Ryzen 7 with 8 cores. RAM is the scarce resource,
+**Environment.** One laptop runs everything. It runs Ubuntu natively (24.04 LTS, not in a VM)
+with Docker Engine. It has 15 GB RAM, an RTX 4070 Laptop GPU with 8 GB (exposed to containers
+through the NVIDIA Container Toolkit), and a Ryzen 7 with 8 cores. RAM is the scarce resource,
 and every component below has a memory budget (§7.15).
 
 | # | Decision | Alternatives | Why |
@@ -62,12 +63,12 @@ and every component below has a memory budget (§7.15).
 | D4 | **Execution accuracy** (compare result sets), not string match | Exact match, BLEU | Many SQL strings are correct. Only results matter to the user. |
 | D5 | **Template-generated dataset** from a deterministic DB, with held-out templates | Spider/BIRD | Small enough to train and evaluate on a laptop. No leakage by construction. Unseen templates measure generalisation. |
 | D6 | **Rejection sampling (expert iteration) + LoRA SFT** | RLHF/PPO/GRPO | The reward (result match) is verifiable and cheap. SFT on verified samples is stable and fits in 8 GB. |
-| D7 | **Containerised Jenkins with JCasC** on port 8090 | The native Jenkins already on port 8080 | Reproducible from the repo, provisioned by Ansible, Linux `sh` steps, host Docker via socket. |
-| D8 | **kind** (single node) + ingress-nginx | minikube, Docker Desktop k8s | Declarative cluster config, port mappings, easy to recreate. |
+| D7 | **Containerised Jenkins with JCasC** on port 8080 | Jenkins installed via apt | Reproducible from the repo, provisioned by Ansible, uses the host Docker through the socket. |
+| D8 | **kind** (single node) + ingress-nginx | minikube, k3s | Declarative cluster config, port mappings, easy to recreate. |
 | D9 | **Argo Rollouts canary with NGINX traffic splitting** | Plain Deployment, Flagger | Weight-based canary with AnalysisTemplates (Prometheus + Job), first-class abort/rollback. |
 | D10 | **ELK on the host via Docker Compose**; Filebeat as a DaemonSet in kind | ELK inside k8s | Satisfies the Docker Compose requirement and keeps the ~2.5 GB Elasticsearch/Kibana outside the cluster's budget. |
-| D11 | **Ansible runs from a container** (`ansible-core` + collections + kubectl/helm) | WSL Ubuntu | No Linux distro needed on the laptop. Same tool versions for everyone. |
-| D12 | **Everything on the laptop**, including training on its GPU | Remote GPU cluster | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
+| D11 | **Ansible on the Ubuntu host** (`connection: local`, collections `community.docker` + `kubernetes.core`) | Shell scripts | Idempotent, modular roles, as the rubric asks. The control node and the target are the same laptop. |
+| D12 | **Everything on one Ubuntu laptop**, including training on its GPU | Remote GPU cluster, Windows + WSL2 | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
 | D13 | **Model artifacts in MinIO**, never in Git. Adapters are signed with Cosign | Git LFS, baked into images | Large binaries stay out of Git. Signature and sha256 are verified at pod start. |
 
 ---
@@ -77,7 +78,7 @@ and every component below has a memory budget (§7.15).
 ```mermaid
 flowchart LR
   dev[Developer] -->|git push| gh[(GitHub<br/>SPE_Project)]
-  gh -->|webhook via ngrok| jenkins[Jenkins<br/>JCasC, :8090]
+  gh -->|webhook via ngrok| jenkins[Jenkins<br/>JCasC, :8080]
   jenkins -->|docker build --target test| tests[ruff + pytest]
   jenkins -->|push :sha| hub[(Docker Hub)]
   jenkins -->|bot commit: bump tag in deploy/| gh
@@ -122,7 +123,7 @@ flowchart LR
 | Component | Runs in | Exposed at | Status |
 |---|---|---|---|
 | LoopServe API + llama-server | Docker Compose (dev) / kind Rollout (prod-like) | `localhost:8000` / ingress host | ✅ / 📋 |
-| Jenkins (+ ngrok tunnel) | Host Docker Compose | `localhost:8090`, public ngrok URL for the webhook | 📋 |
+| Jenkins (+ ngrok tunnel) | Host Docker Compose | `localhost:8080`, public ngrok URL for the webhook | 📋 |
 | Elasticsearch + Kibana | Host Docker Compose | `localhost:9200`, `localhost:5601` | 📋 |
 | MinIO + MLflow | Host Docker Compose | `localhost:9001` (console), `localhost:5000` | 📋 |
 | Argo CD, Argo Rollouts, ingress-nginx, Prometheus, Grafana, Vault, metrics-server, Filebeat | kind | ingress hosts | 📋 |
@@ -476,7 +477,8 @@ Ansible seeds Vault once.
 
 ### 6.5 Ansible roles 📋
 
-Ansible runs from a container (`infra/ansible`), with the Docker socket and kubeconfig mounted.
+Ansible runs on the Ubuntu host against `localhost` (`ansible_connection: local`). It uses
+`community.docker` for the Compose stacks and `kubernetes.core` (helm/k8s modules) for the cluster.
 
 | Role | Does |
 |---|---|
@@ -501,7 +503,7 @@ Ansible runs from a container (`infra/ansible`), with the Docker socket and kube
 | Dataset / DB | sha256 per file | `data/manifest.json`, enforced by tests |
 | Base model | Q8_0 GGUF sha256 `e1a77721…` | Compose download step / init container |
 
-### 6.7 Resource budget (laptop, Docker ≈ 10–11 GB)
+### 6.7 Resource budget (laptop, ~12 GB usable after the OS)
 
 | Component | RAM |
 |---|---|
@@ -521,7 +523,7 @@ Training (~4–6 GB) is not run while the full stack is up.
 |---|---|---|---|
 | 0 | Repo, deterministic DB + dataset, SQL safety, API, UI, tests, Dockerfile, Compose stack | Nov 22 | ✅ |
 | 1 | Baseline evaluation; training pipeline; GPU smoke run on the laptop; adapter served by llama.cpp | Nov 23 | ✅ |
-| 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 🚧 |
+| 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 📋 next |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen | **Dec 2** | 📋 |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained | **Dec 6** | 📋 |
 | 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |

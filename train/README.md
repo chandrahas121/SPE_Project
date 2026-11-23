@@ -9,7 +9,10 @@
 5. GGUF export.
 
 It writes everything to `train/outputs/<version>/`. Training runs in Docker on the
-laptop's RTX 4070 (8 GB); Docker Desktop on WSL2 passes the NVIDIA driver through to `--gpus all`.
+laptop's RTX 4070 (8 GB). The NVIDIA Container Toolkit exposes the GPU to `docker run --gpus all`;
+check it with `docker run --rm --gpus all ubuntu nvidia-smi`. The default image uses the CUDA 13.2
+build of torch. If `nvidia-smi` shows an older CUDA version, build with a matching
+`--build-arg TORCH_VERSION=... TORCH_INDEX=cuXXX`.
 
 ## 1. Build the image
 

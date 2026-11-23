@@ -36,7 +36,7 @@ Baseline (base model, held-out test set, n=70):
 
 ## Quick start
 
-You need Docker Desktop. A first run downloads the ~530 MB model, checksum-verified.
+You need Docker (Docker Engine on Ubuntu). A first run downloads the ~530 MB model, checksum-verified.
 
 ```bash
 docker compose up -d --build        # api on http://localhost:8000, llama-server on :8081
@@ -47,7 +47,7 @@ Open http://localhost:8000 and try "Which department has the most students?".
 ## Development
 
 ```bash
-python -m venv .venv && . .venv/Scripts/activate      # Windows; use bin/activate on Linux/macOS
+python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && pytest --cov                            # or: docker build --target test .
 ```
