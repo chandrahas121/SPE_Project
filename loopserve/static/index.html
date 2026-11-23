@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LoopServe · Text-to-SQL</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>LoopServe</h1>
+      <p class="tagline">Ask the university database a question in plain English.</p>
+    </div>
+    <dl class="version" aria-label="Version serving this page">
+      <div><dt>App</dt><dd id="v-app">…</dd></div>
+      <div><dt>Adapter</dt><dd id="v-adapter">…</dd></div>
+      <div><dt>Revision</dt><dd id="v-revision">…</dd></div>
+      <div><dt>Pod</dt><dd id="v-pod">…</dd></div>
+    </dl>
+  </header>
+
+  <!-- Change this line and push to see the CI/CD pipeline deliver it. -->
+  <p class="release-note" id="release-note">Release: initial version</p>
+
+  <main>
+    <form id="ask" class="ask" autocomplete="off">
+      <label for="question">Question</label>
+      <div class="row">
+        <input id="question" name="question" type="text" minlength="3" maxlength="500" required
+               placeholder="e.g. How many students are enrolled in the Computer Science department?">
+        <button type="submit" id="submit">Ask</button>
+      </div>
+      <div class="examples" aria-label="Example questions">
+        <button type="button" class="chip">How many students are enrolled in the Computer Science department?</button>
+        <button type="button" class="chip">Which department has the most students?</button>
+        <button type="button" class="chip">What is the average GPA in each department?</button>
+        <button type="button" class="chip">Who teaches Machine Learning?</button>
+      </div>
+    </form>
+
+    <section id="result" class="result" hidden aria-live="polite">
+      <div class="result-head">
+        <span id="status" class="badge"></span>
+        <span id="timing" class="muted"></span>
+      </div>
+      <pre id="sql" class="sql"></pre>
+      <p id="error" class="error" hidden></p>
+      <div class="table-wrap"><table id="table"></table></div>
+      <p id="meta" class="muted small"></p>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
