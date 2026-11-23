@@ -1,0 +1,43 @@
+# LoopServe training configuration. Every value here is logged to MLflow.
+base_model: Qwen/Qwen2.5-Coder-0.5B-Instruct
+seed: 816
+
+# Rejection sampling ("expert iteration with verifiable rewards"):
+# sample k candidates per training question from the current champion model,
+# keep only candidates whose execution RESULT matches the gold answer.
+sampling:
+  k: 8
+  temperature: 0.8
+  top_p: 0.95
+  max_new_tokens: 200
+  batch_questions: 16
+
+# What goes into the fine-tuning set for each training question.
+sft:
+  include_gold: true             # always include the verified gold query
+  max_accepted_per_question: 2   # plus up to N distinct verified model samples
+  corrupt_fraction: 0.0          # DEMO ONLY (--degrade): shuffle labels to build a bad adapter
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+training:
+  epochs: 3
+  learning_rate: 2.0e-4
+  batch_size: 4                  # fits the 8 GB laptop RTX 4070 (152k-token vocab makes logits large)
+  grad_accum: 4                  # effective batch 16
+  warmup_fraction: 0.05
+  max_seq_len: 1024
+
+# Offline evaluation gate: candidate vs champion on the held-out test split,
+# both evaluated with the same code on the same hardware.
+# Thresholds come from the measured baseline (base model, CPU llama.cpp,
+# 2026-11-22): accuracy 0.629, invalid-SQL rate 0.157.
+gate:
+  eval_split: test
+  min_accuracy: 0.60
+  max_accuracy_drop: 0.01        # must not be >1 point worse than champion
+  max_invalid_rate: 0.15

@@ -1,0 +1,15 @@
+# Training dependencies. torch is installed separately so you can pick the
+# CUDA or CPU build (see train/Dockerfile and train/README.md).
+transformers==5.24.0
+peft==0.22.0
+accelerate==1.16.0
+safetensors==0.8.0
+huggingface-hub
+pyyaml
+mlflow==3.18.0
+sqlglot==30.33.0
+httpx==0.28.1
+# needed by llama.cpp's convert_lora_to_gguf.py
+gguf==0.19.0
+numpy
+sentencepiece
