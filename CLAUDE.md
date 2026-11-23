@@ -30,6 +30,8 @@ Production Engineering**. The full plan, high-level design and low-level design 
 - **Phases.** Don't start a new phase until the user explicitly says go.
 - **Commits.** Pushing to `origin main` is allowed. Make small, logical conventional commits
   (`feat|fix|build|docs|chore(scope): ...`), with a body that explains why. Never one bulky commit.
+- **Testing.** Proper testing is required. Every change ships with tests at the right level
+  (docs/DESIGN.md §9), and the Docker `test` stage enforces a coverage floor.
 - **Never commit:** secrets, `.env`, PDFs, model weights, `train/outputs/`, `reports/`.
 
 ## Status (2026-11-23)
@@ -39,7 +41,14 @@ Production Engineering**. The full plan, high-level design and low-level design 
   - Metrics and JSON logs, evaluation CLI, 78 tests.
   - Multi-stage Dockerfile, Compose stack (API + llama-server).
   - Training pipeline: rejection sampling + LoRA → gate → GGUF, smoke-tested on CPU and on the GPU.
-- 📋 **Phase 2** has not started. Wait for the user's go.
+- **Next, in order (agreed with the user on 2026-11-23):**
+  1. Ubuntu environment setup: Docker Engine, NVIDIA Container Toolkit, venv, tests, Compose stack.
+  2. **Testing pass** (DESIGN §9 rows marked 📋, minus infra and deployment): fill the coverage gaps
+     (`llm.py`, `evaluation.py`, `scripts/`, `train/`), Hypothesis fuzzing of guard + executor,
+     prompt-injection/security suite, dataset-regeneration test, OpenAPI snapshot, integration
+     test against the real llama-server (`-m integration`), and `--cov-fail-under` in the
+     Dockerfile. The user approved starting this right after setup.
+  3. **Phase 2**: wait for the user's explicit go.
 - 📋 **Real adapter training** has not been run. Two runs are needed: the real adapter, and
   `--degrade 0.6` for the rollback demo. Each takes ~10–15 min on the GPU; wait for the user's go.
 - **Baseline** (base model, test n=70): accuracy 0.629, invalid-SQL rate 0.157, p95 998 ms on CPU.
@@ -68,6 +77,11 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 - **Version identity.** `app_version`, `adapter_version` and `revision` are carried on every
   metric, log line and response header. `revision` is the Argo Rollouts pod-template hash,
   supplied through the downward API.
+- **External benchmarks** are Spider dev + BIRD mini-dev, used for evaluation only (no training on
+  them). They are downloaded with pinned sha256 hashes into a gitignored `benchmarks/` folder and
+  never committed (CC BY-SA 4.0). The training gate checks for no regression of more than 2 points
+  on them. The harness is built in Phase 3. Report scores as "LoopServe EX", with the
+  contamination caveat.
 - **SLO error status.** Only `model_error` counts as a server error. SQL-level outcomes return HTTP 200.
 
 ## Gotchas
