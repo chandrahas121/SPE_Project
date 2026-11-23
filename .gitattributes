@@ -5,3 +5,6 @@ Jenkinsfile* text eol=lf
 *.yaml text eol=lf
 *.db binary
 *.gguf binary
+# Dataset files are hashed in data/manifest.json: keep bytes identical on every OS
+*.jsonl text eol=lf
+*.json text eol=lf
