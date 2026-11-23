@@ -22,8 +22,10 @@ Kibana and Grafana show each request labelled with the version that served it.
 | API, SQL safety, UI, dataset, evaluation harness, tests (78) | ✅ done |
 | Docker image (tests run inside the build) + Compose stack | ✅ done |
 | Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU | ✅ done |
-| Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 next (Phase 2) |
+| Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 Phase 2 |
+| Testing pass (fuzzing, security suite, integration, coverage floor) | 📋 next |
 | Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
+| External benchmarks: Spider dev, BIRD mini-dev (evaluation only) | 📋 planned |
 
 Baseline (base model, held-out test set, n=70):
 

@@ -44,7 +44,7 @@ Every request is observable by version in Kibana and Grafana.
 | Kubernetes | ↑ | kind cluster, Helm chart, Argo Rollouts | 📋 |
 | Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | 📋 |
 | Innovation | 2 | ML-aware canary (golden-question analysis), signed model artifacts, version-labelled telemetry, verifiable-reward self-training | 📋 |
-| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, MLflow lineage, adapter registry | ✅ (training) / 📋 (MLflow server, registry) |
+| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (training) / 📋 (MLflow server, registry) |
 
 ---
 
@@ -70,6 +70,8 @@ and every component below has a memory budget (§7.15).
 | D11 | **Ansible on the Ubuntu host** (`connection: local`, collections `community.docker` + `kubernetes.core`) | Shell scripts | Idempotent, modular roles, as the rubric asks. The control node and the target are the same laptop. |
 | D12 | **Everything on one Ubuntu laptop**, including training on its GPU | Remote GPU cluster, Windows + WSL2 | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
 | D13 | **Model artifacts in MinIO**, never in Git. Adapters are signed with Cosign | Git LFS, baked into images | Large binaries stay out of Git. Signature and sha256 are verified at pod start. |
+| D14 | **External benchmarks, evaluation only:** Spider dev + BIRD mini-dev | Also train on Spider; synthetic data only | The synthetic set measures the product domain. Public benchmarks show whether the numbers hold outside it, and they catch fine-tuning that hurts general SQL ability. Training stays small enough for the laptop. |
+| D15 | **Test pyramid with a coverage floor**, enforced in the Docker `test` stage | Ad-hoc tests | Code, data, model, infrastructure and deployment each have their own checks. Regressions fail the build, not the demo. |
 
 ---
 
@@ -373,6 +375,28 @@ set operations). Each template has several paraphrases and parameter sets.
 `data/manifest.json` stores the sha256 of every split, the DB hash and the schema version.
 Tests fail if anything drifts or leaks.
 
+**External benchmarks (evaluation only) 📋.** The synthetic set measures the product domain.
+Two public benchmarks show whether the numbers hold outside it:
+
+| Benchmark | Size | Databases | Why |
+|---|---|---|---|
+| Spider dev (Yu et al., 2018) | 1,034 questions | 20 SQLite DBs, none of them in Spider train | The standard cross-domain text-to-SQL benchmark |
+| BIRD mini-dev (Li et al., 2023) | 500 questions (simple / moderate / challenging) | Larger, messier real-world SQLite DBs; each question comes with an "evidence" hint | Harder and closer to real data |
+
+- **Licence and storage.** Both are CC BY-SA 4.0. They are **not committed**:
+  `scripts/fetch_benchmarks.py` downloads them into a gitignored `benchmarks/` folder and
+  checks pinned sha256 hashes. Attribution goes in the README.
+- **Prompting.** For each database, the prompt schema is read from its DDL (`sqlite_master`).
+  BIRD's evidence hint is included in the prompt, as is standard.
+- **Execution.** Benchmark queries run through the same read-only executor, with that
+  database's tables as the allow-list. The serving guard keeps the fixed university schema.
+- **Scoring.** We use our own execution-accuracy scorer. It is close to, but not identical to,
+  the official scripts (Spider's test-suite accuracy, BIRD's EX), so the numbers are reported
+  as "LoopServe EX".
+- **Contamination caveat.** Both datasets are public, and Qwen2.5-Coder may have seen them in
+  pre-training, so absolute scores may be inflated. The comparison that matters is base vs
+  fine-tuned on the same data.
+
 ### 5.7 Evaluation and gates
 
 **Execution accuracy:** the predicted rows equal the gold rows.
@@ -389,13 +413,14 @@ Tests fail if anything drifts or leaks.
 - latency p50 / p95 / mean,
 - per-example rows.
 
-It exits with code 1 if a threshold fails. The same CLI is used in three places:
+It exits with code 1 if a threshold fails. The same CLI is used in four places:
 
 | Where | Target | Gate |
 |---|---|---|
 | Baseline / manual | `--target api` or `llm` | Report only |
 | Offline training gate (`train.pipeline`) | HF model on GPU, candidate vs champion | min accuracy 0.60, max drop 0.01, max invalid 0.15 |
 | Canary AnalysisTemplate (Job) | `--target api --url http://loopserve-canary:8000 --split golden` | Min golden accuracy and max invalid rate, calibrated from the stable version (📋) |
+| External benchmarks (offline, part of the training gate) | Spider dev and BIRD mini-dev, HF model on GPU | The candidate may not fall more than 2 points below the champion on either (paired comparison, same hardware). The base-model baseline is report-only (📋) |
 
 ### 5.8 Training pipeline (`train/`)
 
@@ -523,9 +548,10 @@ Training (~4–6 GB) is not run while the full stack is up.
 |---|---|---|---|
 | 0 | Repo, deterministic DB + dataset, SQL safety, API, UI, tests, Dockerfile, Compose stack | Nov 22 | ✅ |
 | 1 | Baseline evaluation; training pipeline; GPU smoke run on the laptop; adapter served by llama.cpp | Nov 23 | ✅ |
-| 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 📋 next |
-| 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen | **Dec 2** | 📋 |
-| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained | **Dec 6** | 📋 |
+| 1.5 | Move to Ubuntu: environment setup (Docker Engine, NVIDIA Container Toolkit, venv). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 24 | 📋 next |
+| 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 📋 |
+| 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | 📋 |
+| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 |
 | 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
 
 Ordering principle: the 20-mark pipeline comes first, so the ML work can slip without
@@ -553,17 +579,44 @@ Failure breakdown (26 of 70): 15 ran but returned the wrong answer, 6 were inval
 **Training pipeline:** verified end to end on CPU and on the laptop GPU (RTX 4070, smoke
 run: 64 s). The exported adapter loads in the pinned llama-server, and the API serves it.
 
+**External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are planned for Phase 3.
+
 ---
 
 ## 9. Testing strategy
 
-| Level | What | Where |
-|---|---|---|
-| Unit | Guard accept/reject tables, executor bounds, writes blocked without the guard, scoring, SQL extraction, prompt content | `tests/`, Docker `test` stage, Jenkins |
-| Data integrity | Manifest/DB hashes, no train↔eval leakage, golden ⊂ test, unseen templates test-only, every gold query safe and non-empty | `tests/test_dataset.py` |
-| API contract | Every status path, request-ID propagation, self-repair on/off, 503 on model failure, metrics labels, fault injection | `tests/test_api.py` with `FakeLLMClient` |
-| Model quality | Execution accuracy on test (offline) and golden (canary) | `loopserve.evaluation` |
-| Deployment | Rollout analysis, post-deploy smoke test of `/api/version` | Argo Rollouts, Jenkins |
+Every phase ships with tests at the right level, and any regression fails the build.
+
+### 9.1 Test levels
+
+| Level | What it checks | Tooling | Runs | Status |
+|---|---|---|---|---|
+| Static | Python lint; Dockerfiles; YAML; Helm charts; Ansible; secrets in Git; image CVEs | ruff, hadolint, yamllint, `helm lint` + kubeconform, ansible-lint, gitleaks, Trivy | Every commit (Jenkins) | ruff ✅, rest 📋 |
+| Unit | Guard accept/reject tables, executor bounds, writes blocked without the guard, scoring, SQL extraction, prompts, every API status path, metrics labels, fault injection | pytest, `FakeLLMClient` | Every commit (Docker `test` stage) | ✅ |
+| Unit (gaps) | llama.cpp client (timeouts, bad responses) via `httpx.MockTransport`; evaluation CLI (flags, exit codes, baseline drop); training logic that needs no model (verification, SFT set building, label corruption, MLflow flattening, version naming) | pytest | Every commit | 📋 |
+| Property-based / fuzz | Random and mutated SQL: the guard never crashes; nothing it accepts changes the DB (file hash unchanged); injected write/DDL fragments are always rejected | Hypothesis | Every commit (bounded examples) | 📋 |
+| Security (adversarial) | Prompt-injection questions and attack SQL (stacked queries, `sqlite_master`, `ATTACH`, `load_extension`, runaway joins and recursive CTEs) sent through the full API. Each is either never executed or stopped by the bounds, and the DB is unchanged | pytest red-team suite; also run against the real model during integration | Every commit / integration | 📋 |
+| Data integrity and reproducibility | Manifest/DB hashes, no train↔eval leakage, golden ⊂ test, unseen templates test-only, gold queries safe and non-empty. **Regenerating the DB and dataset in a temp dir reproduces the manifest exactly** | pytest | Every commit | ✅ / 📋 (regeneration) |
+| Contract | OpenAPI schema snapshot; response shape for each status | pytest | Every commit | 📋 |
+| Integration | Compose stack with the real llama-server: `/readyz` is green, a small golden subset clears a minimum accuracy, version headers are correct | pytest `-m integration` | Jenkins, after the image build | 📋 |
+| Model quality | Execution accuracy on test (offline gate), golden (canary), and Spider dev + BIRD mini-dev (no regression) | `loopserve.evaluation` | Training pipeline / rollout | ✅ in-domain, 📋 benchmarks |
+| Deployment | Helm render tests (probes, downward-API `REVISION`, canary steps); post-deploy smoke test of `/api/version`; Rollout analysis | `helm template` + pytest, Jenkins, Argo Rollouts | Every deploy | 📋 |
+| Rollback drills (end to end) | A fault-injected release and the degraded adapter must both abort automatically within a time limit | Scripted e2e test against kind | On demand, before demos | 📋 |
+| Performance | p95 latency meets the SLO with N concurrent users; HPA adds replicas under load | Locust (or k6) | On demand | 📋 |
+
+### 9.2 Conventions
+
+- **Markers:**
+  - default: fast unit tests, with no network and no model;
+  - `integration`: needs the Compose stack;
+  - `slow`: needs a model download or the GPU;
+  - `e2e`: needs the kind cluster.
+- **Coverage floor.** `--cov-fail-under` is enforced in the Docker `test` stage. It starts at
+  85% for `loopserve/` and rises as the gaps close. Current figures (2026-11-23):
+  - `loopserve/`: mostly 87–100%, but `llm.py` is at 55% and `evaluation.py` at 59%;
+  - `scripts/`: 0–33%;
+  - `train/`: 0% (checked only indirectly, through output checks and smoke runs).
+- **Unit tests use no real secrets and no network.** External services are faked, and the model is `FakeLLMClient`.
 
 ---
 
@@ -595,6 +648,8 @@ run: 64 s). The exported adapter loads in the pinned llama-server, and the API s
 | Webhook can't reach the laptop | ngrok tunnel; fallback: Jenkins SCM polling every 2 min |
 | Canary analysis flaps on low traffic | loadgen during demos; the golden Job sends its own traffic directly to the canary Service |
 | Fine-tuned adapter doesn't beat the base | Offline gate blocks it; the canary blocks what slips through; base remains champion |
+| Benchmark contamination (Spider/BIRD may be in Qwen's pre-training data) | Compare base vs fine-tuned on identical data; state the caveat next to every number |
+| Benchmark gate flaps from noise | Paired comparison on the same examples, greedy decoding, 2-point tolerance |
 | GGUF adapter incompatible with the server | Converter pinned to the server build (`b12627`); verified early (smoke adapter loads and serves) |
 | CI ↔ GitOps loop | Bot author + `[skip ci]` + path filter (D1) |
 | Secrets leak to Git | Vault + gitignored `.env`; `.gitignore` covers keys and vault passwords |
