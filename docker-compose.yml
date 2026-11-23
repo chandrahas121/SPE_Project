@@ -1,0 +1,74 @@
+# Local development stack: API + llama.cpp model server (CPU only).
+#
+#   docker compose up --build            # first run downloads the 676 MB model once
+#   open http://localhost:8000
+#
+# To serve a fine-tuned adapter, put it at ./adapters/<version>/adapter.gguf and run
+#   ADAPTER_VERSION=<version> docker compose -f docker-compose.yml -f docker-compose.adapter.yml up
+#
+# Platform services (Jenkins, ELK, MLflow) live in infra/ with their own compose files.
+
+name: loopserve
+
+x-model: &model
+  MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf
+  MODEL_SHA256: e1a77721fa97d412f121878223eec81fb4ae6f271e18f922d746711f67b344d1
+
+services:
+  model-download:
+    image: curlimages/curl:8.23.0
+    user: "0"
+    environment: *model
+    volumes:
+      - models:/models
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ -s /models/base.gguf ] && echo "$$MODEL_SHA256  /models/base.gguf" | sha256sum -c -s; then
+          echo "base model already present and verified"; exit 0
+        fi
+        echo "downloading base model..."
+        curl -fL --retry 3 -o /models/base.gguf.part "$$MODEL_URL"
+        echo "$$MODEL_SHA256  /models/base.gguf.part" | sha256sum -c
+        mv /models/base.gguf.part /models/base.gguf
+
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-b12627
+    command: ["-m", "/models/base.gguf", "--host", "0.0.0.0", "--port", "8080",
+              "-c", "4096", "-np", "2", "-t", "4", "--metrics"]
+    volumes:
+      - models:/models:ro
+      - ./adapters:/adapters:ro
+    ports:
+      - "${LLM_HOST_PORT:-8081}:8080"   # host port for `loopserve.evaluation --target llm`
+    depends_on:
+      model-download:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      target: runtime
+      args:
+        APP_VERSION: dev
+    image: loopserve-api:dev
+    environment:
+      LLM_URL: http://llm:8080
+      ADAPTER_VERSION: ${ADAPTER_VERSION:-base}
+      REVISION: compose
+      SELF_REPAIR: ${SELF_REPAIR:-false}
+    ports:
+      - "8000:8000"
+    depends_on:
+      llm:
+        condition: service_healthy
+
+volumes:
+  models:

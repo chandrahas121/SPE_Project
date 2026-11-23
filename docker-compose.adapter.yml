@@ -1,0 +1,5 @@
+# Overlay: serve base model + a LoRA adapter from ./adapters/${ADAPTER_VERSION}/adapter.gguf
+services:
+  llm:
+    command: ["-m", "/models/base.gguf", "--lora", "/adapters/${ADAPTER_VERSION}/adapter.gguf",
+              "--host", "0.0.0.0", "--port", "8080", "-c", "4096", "-np", "2", "-t", "4", "--metrics"]
