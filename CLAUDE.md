@@ -34,23 +34,23 @@ Production Engineering**. The full plan, high-level design and low-level design 
   (docs/DESIGN.md §9), and the Docker `test` stage enforces a coverage floor.
 - **Never commit:** secrets, `.env`, PDFs, model weights, `train/outputs/`, `reports/`.
 
-## Status (2026-11-23)
+## Status (2026-11-25)
 
 - ✅ **Phase 0–1:**
   - Deterministic DB + dataset, SQL guard and read-only executor, FastAPI API + UI.
-  - Metrics and JSON logs, evaluation CLI, 78 tests.
+  - Metrics and JSON logs, evaluation CLI.
   - Multi-stage Dockerfile, Compose stack (API + llama-server).
   - Training pipeline: rejection sampling + LoRA → gate → GGUF, smoke-tested on CPU and on the GPU.
-- **Next, in order (agreed with the user on 2026-11-23):**
-  1. Ubuntu environment setup: Docker Engine, NVIDIA Container Toolkit, venv, tests, Compose stack.
-  2. **Testing pass** (DESIGN §9 rows marked 📋, minus infra and deployment): fill the coverage gaps
-     (`llm.py`, `evaluation.py`, `scripts/`, `train/`), Hypothesis fuzzing of guard + executor,
-     prompt-injection/security suite, dataset-regeneration test, OpenAPI snapshot, integration
-     test against the real llama-server (`-m integration`), and `--cov-fail-under` in the
-     Dockerfile. The user approved starting this right after setup.
-  3. **Phase 2**: wait for the user's explicit go.
+- ✅ **Phase 1.5 (2026-11-25):**
+  - Ubuntu setup: venv via uv, tests and Compose stack verified. The NVIDIA driver is still missing (see Gotchas).
+  - Testing pass: 255 default tests (unit, Hypothesis fuzz, red-team, contract, regeneration) + 32
+    `-m integration`, at 98.7% coverage with a 95% floor in the Docker `test` stage.
+  - The pass found and fixed: the `pragma_*` guard gap, parser `RecursionError` → HTTP 500,
+    whitespace-only questions, and adapter versions named in local time instead of UTC.
+- **Next:** **Phase 2**. Wait for the user's explicit go, and get the credentials listed at the bottom first.
 - 📋 **Real adapter training** has not been run. Two runs are needed: the real adapter, and
   `--degrade 0.6` for the rollback demo. Each takes ~10–15 min on the GPU; wait for the user's go.
+  Blocked until the NVIDIA driver and Container Toolkit are installed (needs sudo and a reboot).
 - **Baseline** (base model, test n=70): accuracy 0.629, invalid-SQL rate 0.157, p95 998 ms on CPU.
 
 ## Commands
@@ -58,7 +58,10 @@ Production Engineering**. The full plan, high-level design and low-level design 
 ```bash
 uv venv --python 3.12 --seed .venv                 # once; python3-venv isn't installed (no sudo), uv is in ~/.local/bin
 . .venv/bin/activate && pip install -r requirements.txt -r requirements-dev.txt
-ruff check . && pytest --cov                      # or: docker build --target test .
+ruff check . && ruff format --check . && pytest --cov   # or: docker build --target test .
+pytest -m integration                             # real model; needs the Compose stack up
+HYPOTHESIS_PROFILE=thorough pytest tests/test_fuzz.py   # 3000 examples instead of 150
+UPDATE_SNAPSHOTS=1 pytest tests/test_contract.py   # only after a deliberate API change
 docker compose up -d --build                      # api :8000, llama-server :8081
 python -m loopserve.evaluation --split test --target api --out reports/test.json
 python -m scripts.build_db && python -m scripts.make_dataset   # deterministic; tests pin hashes
@@ -104,6 +107,11 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 - **SQLite authorizer.** Reads of CTEs and derived tables arrive with `db=None`; real tables
   arrive with `db="main"`.
 - **Gate thresholds.** The values in `train/config.yaml` come from the base-model baseline.
+  `tests/test_train_logic.py` enforces that they stay consistent with it, and that `corrupt_fraction` stays 0.
+- **Test markers.** By default `pytest` deselects `integration`, `slow` and `e2e` (pyproject `addopts`).
+  Pass `-m integration` to run those tests. Unit tests never need a network or a model.
+- **Coverage omits** `train/common.py`, `train_lora.py` and `pipeline.py`, because they need torch. Keep logic
+  that can be tested without a model in `sample_candidates.py`, `versioning.py` and `mlflow_log.py`.
 
 ## Phase 2 plan (only after the user says go)
 

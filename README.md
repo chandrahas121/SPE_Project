@@ -19,11 +19,11 @@ Kibana and Grafana show each request labelled with the version that served it.
 
 | Area | State |
 |---|---|
-| API, SQL safety, UI, dataset, evaluation harness, tests (78) | ✅ done |
+| API, SQL safety, UI, dataset, evaluation harness | ✅ done |
 | Docker image (tests run inside the build) + Compose stack | ✅ done |
 | Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU | ✅ done |
 | Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 Phase 2 |
-| Testing pass (fuzzing, security suite, integration, coverage floor) | 📋 next |
+| Tests: 255 unit/fuzz/security/contract + 32 integration, 98.7% coverage, 95% floor in the image build | ✅ done |
 | Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
 | External benchmarks: Spider dev, BIRD mini-dev (evaluation only) | 📋 planned |
 
@@ -52,6 +52,7 @@ Open http://localhost:8000 and try "Which department has the most students?".
 uv venv --python 3.12 --seed .venv && . .venv/bin/activate   # or: python3 -m venv .venv
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && pytest --cov                            # or: docker build --target test .
+pytest -m integration                                   # needs `docker compose up -d` (real model)
 ```
 
 Evaluate the running stack against the held-out test split:

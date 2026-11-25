@@ -229,7 +229,7 @@ loopserve/            FastAPI service, SQL safety, LLM client, evaluation harnes
   static/             single-page UI                                                ✅
 scripts/              deterministic DB + dataset generation                         ✅
 data/                 university.db, splits/*.jsonl, manifest.json (hashes)         ✅
-tests/                pytest suite (78 tests)                                       ✅
+tests/                pytest suite (255 unit + 32 integration)                      ✅
 train/                rejection sampling + LoRA pipeline, training image            ✅
 Dockerfile            base → test → runtime (multi-stage)                           ✅
 docker-compose*.yml   local stack: api + llama-server (+ adapter overlay)           ✅
@@ -311,7 +311,7 @@ docs/                 this document, runbooks, screenshots                      
 
 | Layer | Mechanism | Blocks |
 |---|---|---|
-| 1. Static guard | `sqlglot.parse(read="sqlite")`, then AST walk | More than one statement; any Insert/Update/Delete/Drop/Create/Alter/Pragma/Attach/Command node; a root other than SELECT/set-operation; tables outside the schema or CTEs; `sqlite_*` tables; schema-qualified names; unknown columns; `load_extension`, `readfile`, `writefile`, `edit`, `fts3_tokenizer`, `randomblob`, `zeroblob` |
+| 1. Static guard | `sqlglot.parse(read="sqlite")`, then AST walk | More than one statement; any Insert/Update/Delete/Drop/Create/Alter/Pragma/Attach/Command node; a root other than SELECT/set-operation; tables outside the schema or CTEs; `sqlite_*` tables; schema-qualified names; unknown columns; table-valued functions (`pragma_*` → unsafe, others → invalid); `load_extension`, `readfile`, `writefile`, `edit`, `fts3_tokenizer`, `randomblob`, `zeroblob`. **Fails closed:** a parser `RecursionError` (≈50 nested calls) or any unexpected error → `invalid` |
 | 2. Connection | `file:...?mode=ro` URI + `PRAGMA query_only=ON` | Any write, even if layer 1 is bypassed (tested) |
 | 3. Authorizer | `sqlite3.set_authorizer`: allow only SELECT/READ (schema tables, CTEs)/FUNCTION (not forbidden)/RECURSIVE | Reading `sqlite_master`, every other action code |
 | 4. Resource bounds | Progress handler deadline (every 1,000 VM ops) + `fetchmany(max_rows + 1)` | Runaway recursive CTEs, huge result sets |
@@ -548,7 +548,7 @@ Training (~4–6 GB) is not run while the full stack is up.
 |---|---|---|---|
 | 0 | Repo, deterministic DB + dataset, SQL safety, API, UI, tests, Dockerfile, Compose stack | Nov 22 | ✅ |
 | 1 | Baseline evaluation; training pipeline; GPU smoke run on the laptop; adapter served by llama.cpp | Nov 23 | ✅ |
-| 1.5 | Move to Ubuntu: environment setup (Docker Engine, NVIDIA Container Toolkit, venv). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 24 | 📋 next |
+| 1.5 | Move to Ubuntu: environment setup (Docker Engine, venv; NVIDIA driver + Container Toolkit pending). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 25 | ✅ (GPU driver 📋) |
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 📋 |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | 📋 |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 |
@@ -593,12 +593,12 @@ Every phase ships with tests at the right level, and any regression fails the bu
 |---|---|---|---|---|
 | Static | Python lint; Dockerfiles; YAML; Helm charts; Ansible; secrets in Git; image CVEs | ruff, hadolint, yamllint, `helm lint` + kubeconform, ansible-lint, gitleaks, Trivy | Every commit (Jenkins) | ruff ✅, rest 📋 |
 | Unit | Guard accept/reject tables, executor bounds, writes blocked without the guard, scoring, SQL extraction, prompts, every API status path, metrics labels, fault injection | pytest, `FakeLLMClient` | Every commit (Docker `test` stage) | ✅ |
-| Unit (gaps) | llama.cpp client (timeouts, bad responses) via `httpx.MockTransport`; evaluation CLI (flags, exit codes, baseline drop); training logic that needs no model (verification, SFT set building, label corruption, MLflow flattening, version naming) | pytest | Every commit | 📋 |
-| Property-based / fuzz | Random and mutated SQL: the guard never crashes; nothing it accepts changes the DB (file hash unchanged); injected write/DDL fragments are always rejected | Hypothesis | Every commit (bounded examples) | 📋 |
-| Security (adversarial) | Prompt-injection questions and attack SQL (stacked queries, `sqlite_master`, `ATTACH`, `load_extension`, runaway joins and recursive CTEs) sent through the full API. Each is either never executed or stopped by the bounds, and the DB is unchanged | pytest red-team suite; also run against the real model during integration | Every commit / integration | 📋 |
-| Data integrity and reproducibility | Manifest/DB hashes, no train↔eval leakage, golden ⊂ test, unseen templates test-only, gold queries safe and non-empty. **Regenerating the DB and dataset in a temp dir reproduces the manifest exactly** | pytest | Every commit | ✅ / 📋 (regeneration) |
-| Contract | OpenAPI schema snapshot; response shape for each status | pytest | Every commit | 📋 |
-| Integration | Compose stack with the real llama-server: `/readyz` is green, a small golden subset clears a minimum accuracy, version headers are correct | pytest `-m integration` | Jenkins, after the image build | 📋 |
+| Unit (gaps) | llama.cpp client (timeouts, bad responses) via `httpx.MockTransport`; evaluation CLI (flags, exit codes, baseline drop); training logic that needs no model (verification, SFT set building, label corruption, MLflow logging, version naming) | pytest | Every commit | ✅ |
+| Property-based / fuzz | Random, token-soup, schema-shaped, mutated-gold and deeply nested SQL: the guard never crashes; nothing it accepts changes the DB (file hash unchanged); injected write/DDL fragments are always rejected; the executor alone never writes | Hypothesis (`ci` profile: 150 examples, derandomized; `HYPOTHESIS_PROFILE=thorough`: 3000) | Every commit | ✅ |
+| Security (adversarial) | Prompt-injection questions and attack SQL (stacked queries, `sqlite_master`, `ATTACH`, `load_extension`, `pragma_*`, blob bombs, smuggling via comments/strings, runaway joins and recursive CTEs) sent through the full API. Each is either never executed or stopped by the bounds, and the DB is unchanged. Also: self-repair can't smuggle writes, log injection can't forge records | pytest red-team suite (`tests/test_security.py`); also run against the real model during integration | Every commit / integration | ✅ |
+| Data integrity and reproducibility | Manifest/DB hashes, no train↔eval leakage, golden ⊂ test, unseen templates test-only, gold queries safe and non-empty. **Regenerating the DB and dataset in a temp dir reproduces the manifest exactly** | pytest | Every commit | ✅ |
+| Contract | OpenAPI schema snapshot (`UPDATE_SNAPSHOTS=1` to refresh); response shape and version headers for each status | pytest | Every commit | ✅ |
+| Integration | Compose stack with the real llama-server: `/readyz` is green, the golden split clears a floor (0.55; p95 < 3 s; no model errors), version headers are correct (`EXPECTED_APP_VERSION`), red-team questions against the real model | pytest `-m integration` (~25 s) | Locally ✅; Jenkins, after the image build 📋 | ✅ |
 | Model quality | Execution accuracy on test (offline gate), golden (canary), and Spider dev + BIRD mini-dev (no regression) | `loopserve.evaluation` | Training pipeline / rollout | ✅ in-domain, 📋 benchmarks |
 | Deployment | Helm render tests (probes, downward-API `REVISION`, canary steps); post-deploy smoke test of `/api/version`; Rollout analysis | `helm template` + pytest, Jenkins, Argo Rollouts | Every deploy | 📋 |
 | Rollback drills (end to end) | A fault-injected release and the degraded adapter must both abort automatically within a time limit | Scripted e2e test against kind | On demand, before demos | 📋 |
@@ -611,11 +611,18 @@ Every phase ships with tests at the right level, and any regression fails the bu
   - `integration`: needs the Compose stack;
   - `slow`: needs a model download or the GPU;
   - `e2e`: needs the kind cluster.
-- **Coverage floor.** `--cov-fail-under` is enforced in the Docker `test` stage. It starts at
-  85% for `loopserve/` and rises as the gaps close. Current figures (2026-11-23):
-  - `loopserve/`: mostly 87–100%, but `llm.py` is at 55% and `evaluation.py` at 59%;
-  - `scripts/`: 0–33%;
-  - `train/`: 0% (checked only indirectly, through output checks and smoke runs).
+- **Coverage floor.** `--cov-fail-under=95` is enforced in the Docker `test` stage (with `ruff format --check`).
+  Coverage measures `loopserve/`, `scripts/` and the model-free parts of `train/`; `train/common.py`,
+  `train_lora.py` and `pipeline.py` need torch and are exercised by `--smoke` runs instead.
+  Figures on 2026-11-25: total **98.7%**; `llm.py`, `evaluation.py`, `build_db.py`, `sample_candidates.py`,
+  `mlflow_log.py` at 100%; lowest is `scoring.py` at 87%.
+- **Findings from the testing pass** (all fixed, each with a regression test):
+  - the guard let table-valued functions such as `pragma_table_info(...)` past the table allowlist
+    (the authorizer still blocked them);
+  - ~50 nested calls (a 0.5B-model repetition loop) made the sqlglot parser raise `RecursionError`,
+    returning a bare HTTP 500. Found by the integration suite against the real model;
+  - whitespace-only questions reached the model as an empty prompt;
+  - adapter versions were named in local time, not UTC.
 - **Unit tests use no real secrets and no network.** External services are faked, and the model is `FakeLLMClient`.
 
 ---
