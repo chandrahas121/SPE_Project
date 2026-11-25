@@ -82,9 +82,10 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
   metric, log line and response header. `revision` is the Argo Rollouts pod-template hash,
   supplied through the downward API.
 - **External benchmarks** are Spider dev + BIRD mini-dev, used for evaluation only (no training on
-  them). They are downloaded with pinned sha256 hashes into a gitignored `benchmarks/` folder and
-  never committed (CC BY-SA 4.0). The training gate checks for no regression of more than 2 points
-  on them. The harness is built in Phase 3. Report scores as "LoopServe EX", with the
+  them). The raw data is downloaded with pinned sha256 hashes into a gitignored `benchmarks/data/`
+  folder, because of its size and because Jenkins clones the repo on every build. The **results** are
+  committed in `benchmarks/results/*.json` and shown in a table in the README and DESIGN §8.
+  The training gate checks for no regression of more than 2 points on them. The harness is built in Phase 3. Report scores as "LoopServe EX", with the
   contamination caveat.
 - **SLO error status.** Only `model_error` counts as a server error. SQL-level outcomes return HTTP 200.
 

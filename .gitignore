@@ -19,6 +19,9 @@ mlruns/
 # Local reports (baseline numbers are copied into docs deliberately)
 reports/
 
+# External benchmark downloads (Spider, BIRD) are fetched by script; their results are committed
+benchmarks/data/
+
 # Secrets
 .env
 *.pem

@@ -25,7 +25,7 @@ Kibana and Grafana show each request labelled with the version that served it.
 | Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 Phase 2 |
 | Tests: 255 unit/fuzz/security/contract + 32 integration, 98.7% coverage, 95% floor in the image build | ✅ done |
 | Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
-| External benchmarks: Spider dev, BIRD mini-dev (evaluation only) | 📋 planned |
+| External benchmarks: Spider dev, BIRD mini-dev (evaluation only; results committed in `benchmarks/results/`) | 📋 planned |
 
 Baseline (base model, held-out test set, n=70):
 

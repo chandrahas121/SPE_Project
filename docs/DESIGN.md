@@ -230,6 +230,7 @@ loopserve/            FastAPI service, SQL safety, LLM client, evaluation harnes
 scripts/              deterministic DB + dataset generation                         ✅
 data/                 university.db, splits/*.jsonl, manifest.json (hashes)         ✅
 tests/                pytest suite (255 unit + 32 integration)                      ✅
+benchmarks/           Spider dev + BIRD mini-dev: data/ gitignored, results/ committed  📋
 train/                rejection sampling + LoRA pipeline, training image            ✅
 Dockerfile            base → test → runtime (multi-stage)                           ✅
 docker-compose*.yml   local stack: api + llama-server (+ adapter overlay)           ✅
@@ -383,9 +384,17 @@ Two public benchmarks show whether the numbers hold outside it:
 | Spider dev (Yu et al., 2018) | 1,034 questions | 20 SQLite DBs, none of them in Spider train | The standard cross-domain text-to-SQL benchmark |
 | BIRD mini-dev (Li et al., 2023) | 500 questions (simple / moderate / challenging) | Larger, messier real-world SQLite DBs; each question comes with an "evidence" hint | Harder and closer to real data |
 
-- **Licence and storage.** Both are CC BY-SA 4.0. They are **not committed**:
-  `scripts/fetch_benchmarks.py` downloads them into a gitignored `benchmarks/` folder and
-  checks pinned sha256 hashes. Attribution goes in the README.
+- **Raw data is downloaded, not committed.** `scripts/fetch_benchmarks.py` downloads both into a
+  gitignored `benchmarks/data/` folder and checks pinned sha256 hashes, so every machine gets the same
+  files with one command. The reasons: the SQLite databases are hundreds of MB (BIRD is over 1 GB),
+  some single files may hit GitHub's 100 MB limit, and Jenkins clones the repo on every build. Both
+  datasets are CC BY-SA 4.0; attribution goes in the README.
+- **Results are committed and shown.** Each run writes a small summary to
+  `benchmarks/results/<model>-<benchmark>.json`, which is tracked in git (unlike `reports/`). The summary
+  holds the score, n, per-difficulty breakdown, model and adapter version, git SHA, date and the data
+  sha256. A results table (base vs each adapter, Spider vs BIRD, with the contamination caveat) is kept
+  in the README and in §8, and goes into the final report. Training runs also log the same metrics to
+  MLflow.
 - **Prompting.** For each database, the prompt schema is read from its DDL (`sqlite_master`).
   BIRD's evidence hint is included in the prompt, as is standard.
 - **Execution.** Benchmark queries run through the same read-only executor, with that
@@ -580,6 +589,12 @@ Failure breakdown (26 of 70): 15 ran but returned the wrong answer, 6 were inval
 run: 64 s). The exported adapter loads in the pinned llama-server, and the API serves it.
 
 **External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are planned for Phase 3.
+The results table will live here and in the README, filled from the committed `benchmarks/results/` files:
+
+| Model | LoopServe test EX | Spider dev (LoopServe EX) | BIRD mini-dev (LoopServe EX) |
+|---|---|---|---|
+| Base Qwen2.5-Coder-0.5B | 0.629 | 📋 | 📋 |
+| + LoRA adapter | 📋 | 📋 | 📋 |
 
 ---
 
