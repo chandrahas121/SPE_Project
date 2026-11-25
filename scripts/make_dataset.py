@@ -619,33 +619,36 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write(splits: dict[str, list[dict]]) -> dict:
-    SPLIT_DIR.mkdir(parents=True, exist_ok=True)
+def write(splits: dict[str, list[dict]], data_dir: Path = DATA_DIR, db_path: Path = DB_PATH) -> dict:
+    split_dir = data_dir / "splits"
+    split_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "dataset_version": DATASET_VERSION,
         "seed": SEED,
         "schema_version": schema_version(),
-        "db_content_sha256": db_content_hash(DB_PATH),
+        "db_content_sha256": db_content_hash(db_path),
         "splits": {},
     }
     for name, rows in splits.items():
-        path = SPLIT_DIR / f"{name}.jsonl"
+        path = split_dir / f"{name}.jsonl"
         with path.open("w", encoding="utf-8", newline="\n") as f:
             for r in rows:
                 f.write(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n")
         manifest["splits"][name] = {"file": f"splits/{name}.jsonl", "count": len(rows), "sha256": sha256_file(path)}
-    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (data_dir / MANIFEST.name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
 
-def main() -> None:
-    conn = sqlite3.connect(DB_PATH)
+def main(data_dir: Path = DATA_DIR, db_path: Path = DB_PATH) -> dict:
+    """Generate splits + manifest into ``data_dir`` from the database at ``db_path``."""
+    conn = sqlite3.connect(db_path)
     instances = build_instances(conn)
     conn.close()
-    manifest = write(split_instances(instances))
+    manifest = write(split_instances(instances), data_dir, db_path)
     print(f"{len(instances)} instances from {len(TEMPLATES)} templates")
     for name, info in manifest["splits"].items():
         print(f"  {name:6s} {info['count']:4d} examples  sha256={info['sha256'][:12]}")
+    return manifest
 
 
 if __name__ == "__main__":
