@@ -49,6 +49,7 @@ from train.common import (
 )
 from train.sample_candidates import build_sft_rows, rejection_sample
 from train.train_lora import train_lora
+from train.versioning import adapter_version
 
 MANIFEST = json.loads((REPO_ROOT / "data" / "manifest.json").read_text(encoding="utf-8"))
 
@@ -132,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.degrade:
         cfg["sft"]["corrupt_fraction"] = args.degrade
     set_seed(cfg["seed"])
-    version = time.strftime("a%Y%m%d-%H%M") + ("-smoke" if args.smoke else "") + ("-degraded" if args.degrade else "")
+    version = adapter_version(smoke=args.smoke, degrade=args.degrade)
     out_dir = Path(args.out or REPO_ROOT / "train" / "outputs" / version)
     out_dir.mkdir(parents=True, exist_ok=True)
     provenance = {
