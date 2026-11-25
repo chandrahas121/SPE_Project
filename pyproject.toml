@@ -10,7 +10,13 @@ include = ["loopserve*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-q"
+# Default run = fast unit tests (no network, no model). Select the others explicitly, e.g. -m integration.
+addopts = "-q -m 'not integration and not slow and not e2e'"
+markers = [
+    "integration: needs the Compose stack (API + llama-server) running",
+    "slow: needs a model download or the GPU",
+    "e2e: needs the kind cluster",
+]
 
 [tool.ruff]
 line-length = 120
