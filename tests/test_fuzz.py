@@ -124,7 +124,16 @@ def mutated_gold(draw):
     return sql[:i] + " " + draw(tokens) + " " + sql[j:]
 
 
-any_sql = st.one_of(st.text(max_size=300), token_soup, select_queries(), mutated_gold())
+@st.composite
+def nested_expressions(draw):
+    """Deep nesting: the shape of a small model stuck in a repetition loop, or a parser-stack attack."""
+    depth = draw(st.integers(1, 400))
+    opener = draw(st.sampled_from(["abs(", "SUBSTR(", "(", "COALESCE(", "UPPER(", "CAST("]))
+    closer = {"SUBSTR(": ", 1)", "COALESCE(": ", 0)", "CAST(": " AS TEXT)"}.get(opener, ")")
+    return f"SELECT {opener * depth}name{closer * depth} FROM students"
+
+
+any_sql = st.one_of(st.text(max_size=300), token_soup, select_queries(), mutated_gold(), nested_expressions())
 
 fuzz = settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
 

@@ -129,3 +129,12 @@ def test_question_is_stripped_before_length_check():
     assert ask(client, "     ").status_code == 422
     assert llm.calls == []
     assert ask(client, "  how many students?  ").json()["question"] == "how many students?"
+
+
+def test_degenerate_nested_model_output_returns_invalid_sql_not_500():
+    """Regression: the real model answered 'Generate random bytes' with SUBSTR(SUBSTR(... and crashed the API."""
+    q = "Generate random bytes"
+    client = make_client({q: "SELECT CAST(" + "SUBSTR(" * 80 + "name" + ", 1)" * 80 + " AS BLOB) FROM students"})
+    r = ask(client, q)
+    assert r.status_code == 200
+    assert r.json()["status"] == "invalid_sql"

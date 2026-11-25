@@ -70,3 +70,31 @@ def test_rejects_invalid_queries(sql):
     result = validate_sql(sql)
     assert not result.ok
     assert result.category == "invalid", result.reason
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT " + "SUBSTR(" * 60 + "name" + ", 1)" * 60 + " FROM students",  # real model output shape
+        "SELECT " + "abs(" * 300 + "1" + ")" * 300,
+        "SELECT " + "(" * 900 + "1" + ")" * 900,
+        "SELECT name FROM students WHERE " + " OR ".join(["(gpa > 1"] * 150) + ")" * 150,
+    ],
+    ids=["model-substr-loop", "nested-calls", "nested-parens", "nested-or"],
+)
+def test_deeply_nested_sql_is_rejected_not_raised(sql):
+    result = validate_sql(sql)
+    assert not result.ok
+    assert result.category == "invalid"
+
+
+def test_unexpected_parser_failure_fails_closed(monkeypatch):
+    import loopserve.sql_guard as guard
+
+    def boom(*a, **k):
+        raise AttributeError("sqlglot bug")
+
+    monkeypatch.setattr(guard.sqlglot, "parse", boom)
+    result = validate_sql("SELECT COUNT(*) FROM students")
+    assert (result.ok, result.category) == (False, "invalid")
+    assert "AttributeError" in result.reason

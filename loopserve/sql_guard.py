@@ -94,13 +94,23 @@ def _is_forbidden_function(name: str) -> bool:
 
 
 def validate_sql(sql: str) -> GuardResult:
-    """Validate a single SQL string. Never raises."""
+    """Validate a single SQL string. Never raises: anything unexpected fails closed as ``invalid``."""
     sql = (sql or "").strip()
     if not sql:
         return _invalid(sql, "empty query")
     if len(sql) > MAX_SQL_CHARS:
         return _invalid(sql, f"query longer than {MAX_SQL_CHARS} characters")
+    try:
+        return _analyse(sql)
+    except RecursionError:
+        # sqlglot's parser is recursive: ~50 nested calls (e.g. a model stuck repeating SUBSTR(SUBSTR(...)
+        # exhaust Python's stack well under MAX_SQL_CHARS.
+        return _invalid(sql, "query is nested too deeply")
+    except Exception as e:  # noqa: BLE001 - a parser bug must reject the query, never crash the request
+        return _invalid(sql, f"could not analyse query ({type(e).__name__})")
 
+
+def _analyse(sql: str) -> GuardResult:
     try:
         statements = [s for s in sqlglot.parse(sql, read="sqlite") if s is not None]
     except (ParseError, TokenError) as e:
