@@ -27,7 +27,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from loopserve import metrics as m
 from loopserve.config import Settings, get_settings
@@ -43,6 +43,9 @@ log = logging.getLogger("loopserve.api")
 
 
 class QueryRequest(BaseModel):
+    # Strip first, so a whitespace-only question fails min_length instead of reaching the model empty.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     question: str = Field(min_length=3, max_length=500)
 
 

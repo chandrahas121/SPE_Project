@@ -121,3 +121,11 @@ def test_fault_injection_error_rate():
     client = make_client(fault_error_rate=1.0)
     r = ask(client, "how many students?")
     assert r.status_code == 500
+
+
+def test_question_is_stripped_before_length_check():
+    llm = FakeLLMClient()
+    client = make_client(llm=llm)
+    assert ask(client, "     ").status_code == 422
+    assert llm.calls == []
+    assert ask(client, "  how many students?  ").json()["question"] == "how many students?"
