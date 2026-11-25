@@ -21,7 +21,6 @@ from loopserve.evaluation import run_sql_locally
 from loopserve.executor import execute_readonly
 from loopserve.prompts import extract_sql
 from loopserve.scoring import has_top_level_order_by, normalize_sql, results_match
-from train.common import chat_prompt, generate
 
 
 def verify(sql: str, gold_rows: list, ordered: bool, db_path=DEFAULT_DB_PATH) -> tuple[bool, str]:
@@ -33,6 +32,9 @@ def verify(sql: str, gold_rows: list, ordered: bool, db_path=DEFAULT_DB_PATH) ->
 
 def rejection_sample(model, tokenizer, examples: list[dict], cfg: dict, *, log=print) -> tuple[list[dict], dict]:
     """Returns (all candidates with verdicts, stats)."""
+    # Imported here so verify/build_sft_rows/corrupt_labels stay usable (and testable) without torch.
+    from train.common import chat_prompt, generate
+
     s = cfg["sampling"]
     candidates: list[dict] = []
     t0 = time.time()

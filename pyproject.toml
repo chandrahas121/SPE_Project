@@ -22,7 +22,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 ignore = ["E501", "UP017", "SIM103"]
 
 [tool.coverage.run]
-source = ["loopserve", "scripts"]
+source = ["loopserve", "scripts", "train"]
+# These need torch/transformers/a model and run only in the training image (GPU or --smoke);
+# their model-free logic lives in sample_candidates.py, versioning.py and mlflow_log.py.
+omit = ["train/common.py", "train/train_lora.py", "train/pipeline.py"]
 
 [tool.coverage.report]
 exclude_also = ['if __name__ == "__main__":']
