@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # Targets:
-#   test     - installs dev deps, runs ruff + pytest during the build (used by CI)
+#   test     - installs dev deps, runs ruff + pytest + coverage floor during the build (used by CI)
 #   runtime  - the slim serving image pushed to Docker Hub (default)
 #
 #   docker build --target test .
@@ -23,9 +23,14 @@ RUN pip install -r requirements-dev.txt
 COPY pyproject.toml .
 COPY loopserve/ loopserve/
 COPY scripts/ scripts/
+COPY train/ train/
 COPY data/ data/
 COPY tests/ tests/
-RUN ruff check . && pytest --cov --cov-report=term-missing:skip-covered
+# Unit, fuzz, security, contract and regeneration tests (integration/slow/e2e are deselected in
+# pyproject). The floor covers loopserve/, scripts/ and the model-free parts of train/.
+ARG COVERAGE_FLOOR=95
+RUN ruff check . && ruff format --check . \
+    && pytest --cov --cov-report=term-missing:skip-covered --cov-fail-under=${COVERAGE_FLOOR}
 
 # ---------------------------------------------------------------------------
 FROM base AS runtime

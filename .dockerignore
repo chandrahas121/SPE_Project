@@ -9,7 +9,8 @@
 reports/
 models/
 adapters/
-train/
+# train/ code is needed by the test stage; outputs (adapters, checkpoints) never are
+train/outputs/
 deploy/
 ansible/
 jenkins/
