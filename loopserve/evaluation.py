@@ -82,10 +82,10 @@ def predictor_from_completion_fn(
     return predict
 
 
-def api_predictor(base_url: str, timeout_s: float = 120.0) -> Predictor:
+def api_predictor(base_url: str, timeout_s: float = 120.0, *, transport=None) -> Predictor:
     import httpx
 
-    client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s)
+    client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s, transport=transport)
 
     def predict(question: str) -> Prediction:
         t0 = time.perf_counter()
@@ -101,10 +101,10 @@ def api_predictor(base_url: str, timeout_s: float = 120.0) -> Predictor:
     return predict
 
 
-def llama_predictor(llm_url: str, db_path: Path = DEFAULT_DB_PATH) -> Predictor:
+def llama_predictor(llm_url: str, db_path: Path = DEFAULT_DB_PATH, *, transport=None) -> Predictor:
     from loopserve.llm import LlamaServerClient
 
-    client = LlamaServerClient(llm_url)
+    client = LlamaServerClient(llm_url, transport=transport)
 
     def complete(question: str) -> tuple[str, float]:
         c = client.generate(question)

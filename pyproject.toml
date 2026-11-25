@@ -23,3 +23,6 @@ ignore = ["E501", "UP017", "SIM103"]
 
 [tool.coverage.run]
 source = ["loopserve"]
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
