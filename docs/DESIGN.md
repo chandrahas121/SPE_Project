@@ -50,7 +50,7 @@ Every request is observable by version in Kibana and Grafana.
 
 ## 2. Constraints and key decisions
 
-**Environment.** One laptop runs everything. It runs Ubuntu natively (24.04 LTS, not in a VM)
+**Environment.** One laptop runs everything. It runs Ubuntu natively (22.04 LTS, not in a VM)
 with Docker Engine. It has 15 GB RAM, an RTX 4070 Laptop GPU with 8 GB (exposed to containers
 through the NVIDIA Container Toolkit), and a Ryzen 7 with 8 cores. RAM is the scarce resource,
 and every component below has a memory budget (§7.15).

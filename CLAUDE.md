@@ -56,6 +56,7 @@ Production Engineering**. The full plan, high-level design and low-level design 
 ## Commands
 
 ```bash
+uv venv --python 3.12 --seed .venv                 # once; python3-venv isn't installed (no sudo), uv is in ~/.local/bin
 . .venv/bin/activate && pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && pytest --cov                      # or: docker build --target test .
 docker compose up -d --build                      # api :8000, llama-server :8081
@@ -85,6 +86,11 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 - **SLO error status.** Only `model_error` counts as a server error. SQL-level outcomes return HTTP 200.
 
 ## Gotchas
+
+- **Host.** Ubuntu 22.04.5 (system Python 3.10). The venv uses Python 3.12 via uv to match the image.
+  Docker Desktop is also installed; the `default` context (Docker Engine) is the one we use.
+- **NVIDIA driver not installed yet** (nouveau loaded, Secure Boot on). GPU training needs the user to
+  install `nvidia-driver-595-open` (+ MOK enrollment, reboot) and the NVIDIA Container Toolkit.
 
 - **Ports.** llama-server is published on host port **8081** (container port 8080).
   `loopserve.evaluation --llm-url` defaults to 8081.

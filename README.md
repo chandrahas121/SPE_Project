@@ -49,7 +49,7 @@ Open http://localhost:8000 and try "Which department has the most students?".
 ## Development
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
+uv venv --python 3.12 --seed .venv && . .venv/bin/activate   # or: python3 -m venv .venv
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && pytest --cov                            # or: docker build --target test .
 ```
