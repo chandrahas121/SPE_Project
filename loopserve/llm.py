@@ -38,10 +38,18 @@ class LLMClient(Protocol):
 
 
 class LlamaServerClient:
-    def __init__(self, base_url: str, *, timeout_s: float = 60.0, max_new_tokens: int = 200):
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout_s: float = 60.0,
+        max_new_tokens: int = 200,
+        transport: httpx.BaseTransport | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.max_new_tokens = max_new_tokens
-        self._http = httpx.Client(timeout=timeout_s)
+        # ``transport`` lets tests swap in httpx.MockTransport; production uses the default.
+        self._http = httpx.Client(timeout=timeout_s, transport=transport)
 
     def _chat(self, messages: list[dict[str, str]]) -> Completion:
         payload = {
