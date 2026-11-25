@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+from hypothesis import settings
 
 from loopserve.config import DEFAULT_DB_PATH
+
+# Bounded, reproducible fuzzing on every commit; HYPOTHESIS_PROFILE=thorough for a long local run.
+settings.register_profile("ci", max_examples=150, derandomize=True, print_blob=True)
+settings.register_profile("thorough", max_examples=3000)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
 DATA_DIR = DEFAULT_DB_PATH.parent
 
