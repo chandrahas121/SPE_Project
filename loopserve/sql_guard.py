@@ -88,6 +88,11 @@ def _function_name(node: exp.Func) -> str:
     return node.sql_name().lower()
 
 
+def _is_forbidden_function(name: str) -> bool:
+    # pragma_* are SQLite's table-valued PRAGMA functions: they read schema/internal state.
+    return name in FORBIDDEN_FUNCTIONS or name.startswith("pragma_")
+
+
 def validate_sql(sql: str) -> GuardResult:
     """Validate a single SQL string. Never raises."""
     sql = (sql or "").strip()
@@ -124,8 +129,15 @@ def validate_sql(sql: str) -> GuardResult:
     referenced_tables: set[str] = set()
     for table in root.find_all(exp.Table):
         name = table.name.lower()
+        if isinstance(table.this, exp.Func):
+            # Table-valued function, e.g. FROM pragma_table_info('students') or json_each(...).
+            # sqlglot gives these an empty table name, so they would bypass the allowlist below.
+            fname = _function_name(table.this)
+            if _is_forbidden_function(fname):
+                return _unsafe(sql, f"function '{fname}' is not allowed")
+            return _invalid(sql, f"table-valued function '{fname}' is not supported")
         if not name:
-            continue  # e.g. table-valued expressions without a name
+            continue
         if table.args.get("db") or table.args.get("catalog"):
             return _unsafe(sql, "schema-qualified table names are not allowed")
         if name in cte_names:
@@ -155,7 +167,7 @@ def validate_sql(sql: str) -> GuardResult:
         return _invalid(sql, f"unknown column '{name}'")
 
     for func in root.find_all(exp.Func):
-        if _function_name(func) in FORBIDDEN_FUNCTIONS:
+        if _is_forbidden_function(_function_name(func)):
             return _unsafe(sql, f"function '{_function_name(func)}' is not allowed")
 
     return _ok(sql)

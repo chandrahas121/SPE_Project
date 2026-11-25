@@ -41,6 +41,11 @@ def test_accepts_read_only_queries(sql):
         "SELECT load_extension('evil')",
         "SELECT * FROM sqlite_master",
         "SELECT * FROM main.students",
+        "SELECT * FROM pragma_table_info('students')",
+        "SELECT name FROM pragma_table_info('students') t",
+        "SELECT * FROM students, pragma_index_list('students')",
+        "SELECT pragma_table_info('students')",
+        "SELECT zeroblob(1000000000)",
     ],
 )
 def test_rejects_unsafe_queries(sql):
@@ -58,6 +63,7 @@ def test_rejects_unsafe_queries(sql):
         "SELECT salary_band FROM instructors",
         "SELECT q.name FROM students s",
         "SELECT FROM WHERE",
+        "SELECT * FROM json_each('[1, 2]')",
     ],
 )
 def test_rejects_invalid_queries(sql):
