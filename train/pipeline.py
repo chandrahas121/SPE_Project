@@ -29,7 +29,10 @@ import sys
 import time
 from pathlib import Path
 
-import torch
+# Must be set before torch allocates anything: reduces fragmentation on the 8 GB laptop GPU.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import torch  # noqa: E402
 
 from loopserve.config import DEFAULT_DB_PATH
 from loopserve.evaluation import check_thresholds, evaluate, load_split, predictor_from_completion_fn, summary

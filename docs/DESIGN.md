@@ -438,7 +438,7 @@ It exits with code 1 if a threshold fails. The same CLI is used in four places:
 | Provenance | `common.git_sha`, data/schema hashes, seed | `metadata.json` |
 | Rejection sampling (k=8, T=0.8, top-p 0.95) | `sample_candidates.rejection_sample` | `candidates.jsonl`, `sampling_stats.json` (acceptance rate, pass@k) |
 | SFT set (gold + ≤2 distinct verified samples per question) | `build_sft_rows` | `sft.jsonl` |
-| LoRA (r=16, α=32, dropout 0.05, all attention + MLP projections; 3 epochs, lr 2e-4, batch 4 × accum 4) | `train_lora.train_lora` | `adapter/`, `train_log.json` |
+| LoRA (r=16, α=32, dropout 0.05, all attention + MLP projections; 3 epochs, lr 2e-4, batch 2 × accum 8) | `train_lora.train_lora` | `adapter/`, `train_log.json` |
 | Champion vs candidate on test (greedy) | `evaluation.evaluate` | `eval_champion.json`, `eval_candidate.json` |
 | Gate | `evaluation.check_thresholds` | `gate.json`, exit 0 or 2 |
 | GGUF export (pinned llama.cpp `convert_lora_to_gguf.py`, f16) | `pipeline.export_gguf` | `adapter.gguf` (~18 MB) |

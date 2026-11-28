@@ -268,7 +268,7 @@ def test_committed_config_is_safe_to_release():
     cfg = yaml.safe_load((REPO_ROOT / "train" / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["sft"]["corrupt_fraction"] == 0.0, "degraded labels must only come from --degrade"
     assert cfg["training"]["batch_size"] * cfg["training"]["grad_accum"] == 16
-    assert cfg["training"]["batch_size"] <= 4, "larger batches do not fit the 8 GB laptop GPU"
+    assert cfg["training"]["batch_size"] <= 2, "batch 4 ran out of memory on the 8 GB laptop GPU"
     gate = cfg["gate"]
     assert gate["eval_split"] == "test"
     # the base model (accuracy 0.629, invalid 0.157) must not pass the absolute bar by default on invalid rate,

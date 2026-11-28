@@ -102,7 +102,8 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
   `data/manifest.json` hashes their bytes.
 - **Changing the schema or templates.** Regenerate the DB and dataset, then commit the data and
   the manifest together. The dataset tests enforce hashes and check for leakage.
-- **Training memory.** Training uses `batch_size 4 × grad_accum 4` to fit in 8 GB of VRAM.
+- **Training memory.** Training uses `batch_size 2 × grad_accum 8` with `expandable_segments`. Batch 4
+  ran out of the 8 GB VRAM on the first real run.
   Don't train while the k8s/ELK stack is up, because RAM is the limit.
 - **Adapter versions.** Names use UTC time: `aYYYYMMDD-HHMM[-smoke|-degraded]`.
 - **SQLite authorizer.** Reads of CTEs and derived tables arrive with `db=None`; real tables

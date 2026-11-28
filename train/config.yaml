@@ -27,8 +27,8 @@ lora:
 training:
   epochs: 3
   learning_rate: 2.0e-4
-  batch_size: 4                  # fits the 8 GB laptop RTX 4070 (152k-token vocab makes logits large)
-  grad_accum: 4                  # effective batch 16
+  batch_size: 2                  # 4 ran out of memory on the 8 GB laptop RTX 4070 (152k-token vocab makes logits large)
+  grad_accum: 8                  # effective batch 16
   warmup_fraction: 0.05
   max_seq_len: 1024
 
