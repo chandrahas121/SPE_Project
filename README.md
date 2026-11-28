@@ -21,20 +21,25 @@ Kibana and Grafana show each request labelled with the version that served it.
 |---|---|
 | API, SQL safety, UI, dataset, evaluation harness | ✅ done |
 | Docker image (tests run inside the build) + Compose stack | ✅ done |
-| Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU | ✅ done |
+| Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU; real + degraded adapters trained | ✅ done |
 | Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 Phase 2 |
 | Tests: 255 unit/fuzz/security/contract + 32 integration, 98.7% coverage, 95% floor in the image build | ✅ done |
 | Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
 | External benchmarks: Spider dev, BIRD mini-dev (evaluation only; results committed in `benchmarks/results/`) | 📋 planned |
 
-Baseline (base model, held-out test set, n=70):
+Results on the held-out test set (n=70), measured through the API as served (llama.cpp on CPU):
 
-| Metric | Value |
-|---|---|
-| Execution accuracy | 62.9% |
-| Invalid SQL | 15.7% |
-| Unsafe SQL | 0% |
-| p95 latency (CPU) | 998 ms |
+| Metric | Base model | Fine-tuned (LoRA `a20261128-2043`) |
+|---|---|---|
+| Execution accuracy | 62.9% | **97.1%** |
+| Question types never seen in training (n=21) | 57.1% | **100%** |
+| Invalid SQL | 15.7% | **0%** |
+| Unsafe SQL | 0% | 0% |
+| p95 latency (CPU) | 591 ms | 597 ms |
+
+The adapter was trained on the laptop GPU in about 7 minutes, using rejection sampling and LoRA. A
+deliberately degraded adapter (60% wrong labels) was rejected by the quality gate. It is kept for the
+rollback demo. Details are in [docs/DESIGN.md §8](docs/DESIGN.md).
 
 ## Quick start
 

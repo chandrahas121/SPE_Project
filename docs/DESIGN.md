@@ -44,7 +44,7 @@ Every request is observable by version in Kibana and Grafana.
 | Kubernetes | ↑ | kind cluster, Helm chart, Argo Rollouts | 📋 |
 | Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | 📋 |
 | Innovation | 2 | ML-aware canary (golden-question analysis), signed model artifacts, version-labelled telemetry, verifiable-reward self-training | 📋 |
-| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (training) / 📋 (MLflow server, registry) |
+| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (training, adapters trained: 0.629 → 0.971) / 📋 (benchmarks, MLflow server, registry) |
 
 ---
 
@@ -560,7 +560,7 @@ Training (~4–6 GB) is not run while the full stack is up.
 | 1.5 | Move to Ubuntu: environment setup (Docker Engine, venv; NVIDIA driver + Container Toolkit pending). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 25 | ✅ (GPU driver 📋) |
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | 📋 |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | 📋 |
-| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 |
+| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 (adapters trained and gated in-domain on Nov 29 ✅) |
 | 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
 
 Ordering principle: the 20-mark pipeline comes first, so the ML work can slip without
@@ -585,8 +585,38 @@ Base model (no adapter), llama.cpp on CPU, test split (n=70):
 Failure breakdown (26 of 70): 15 ran but returned the wrong answer, 6 were invalid SQL,
 5 were execution errors.
 
-**Training pipeline:** verified end to end on CPU and on the laptop GPU (RTX 4070, smoke
-run: 64 s). The exported adapter loads in the pinned llama-server, and the API serves it.
+**Trained adapters (2026-11-29, laptop RTX 4070, source commit `0fed276`).** Each full run takes
+about 7 minutes: rejection sampling 2.6 min, LoRA training 6 min across 138 steps, evaluation and GGUF export
+under 1 min.
+
+| | Base | Adapter `a20261128-2043` | Degraded `a20261128-2051-degraded` |
+|---|---|---|---|
+| Training rows | — | 730 (349 gold + 381 verified samples) | 730, 60% of labels shuffled |
+| Offline gate (HF bf16 on GPU, test) | 0.571 | **0.986 → passed** | 0.586 → **failed** (< 0.60), exit code 2 |
+| **Served** (llama.cpp Q8 + LoRA on CPU, via the API): test accuracy | 0.629 | **0.971** | 0.529 |
+| Served: unseen templates (n=21) | 0.571 | **1.000** | 0.524 |
+| Served: invalid SQL rate | 0.157 | **0.000** | 0.000 |
+| Served: golden accuracy (canary set, n=30) | 0.667 | **0.967** | 0.533 |
+| Served: test p50 / p95 | 323 / 591 ms | 417 / 597 ms | 336 / 528 ms |
+
+- **Sampling:** 2,792 candidates for 349 questions. 45.5% were accepted (their results matched the
+  gold answer), and 85.4% of questions were solved at least once in 8 tries.
+- **What improved:** multi-join and nested queries went from 0.00 to 1.00. The only test miss was
+  `building = 'Gauss'` instead of `'Gauss Building'`. Exact SQL match is 0.66, so the model writes
+  different SQL that gives the same result; it doesn't just copy the training queries.
+- **The two eval setups differ:** the gate runs the HF model in bf16 on the GPU, while serving uses the
+  Q8 GGUF on CPU. The absolute numbers differ a little (0.571 against 0.629 for the base model). Each
+  setup compares its models fairly, because both sides of a comparison use the same setup.
+- **Caveat:** this is in-domain synthetic data, with the same schema and question style as training.
+  Spider and BIRD (below) will show whether general SQL ability held up.
+- **Degraded adapter:** it is for the Phase 3 rollback demo. On the golden set it scores clearly below
+  the base model (0.533 against 0.667), so the canary's golden-question check should abort it.
+- **Integration:** the full `-m integration` suite (32 tests, including the attack questions) passes
+  with the trained adapter served.
+- **Where the files are:** adapters live in `train/outputs/<version>/` and `adapters/<version>/`, both
+  gitignored. They move to the MinIO registry in Phase 4.
+- **Memory fix:** the first full run ran out of GPU memory at batch 4, so training uses batch 2 × gradient
+  accumulation 8 (still 16 per step).
 
 **External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are planned for Phase 3.
 The results table will live here and in the README, filled from the committed `benchmarks/results/` files:
@@ -594,7 +624,7 @@ The results table will live here and in the README, filled from the committed `b
 | Model | LoopServe test EX | Spider dev (LoopServe EX) | BIRD mini-dev (LoopServe EX) |
 |---|---|---|---|
 | Base Qwen2.5-Coder-0.5B | 0.629 | 📋 | 📋 |
-| + LoRA adapter | 📋 | 📋 | 📋 |
+| + LoRA adapter `a20261128-2043` | 0.971 | 📋 | 📋 |
 
 ---
 

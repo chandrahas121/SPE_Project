@@ -42,15 +42,15 @@ Production Engineering**. The full plan, high-level design and low-level design 
   - Multi-stage Dockerfile, Compose stack (API + llama-server).
   - Training pipeline: rejection sampling + LoRA → gate → GGUF, smoke-tested on CPU and on the GPU.
 - ✅ **Phase 1.5 (2026-11-25):**
-  - Ubuntu setup: venv via uv, tests and Compose stack verified. The NVIDIA driver is still missing (see Gotchas).
+  - Ubuntu setup: venv via uv, tests and Compose stack verified, GPU in Docker working.
   - Testing pass: 255 default tests (unit, Hypothesis fuzz, red-team, contract, regeneration) + 32
     `-m integration`, at 98.7% coverage with a 95% floor in the Docker `test` stage.
   - The pass found and fixed: the `pragma_*` guard gap, parser `RecursionError` → HTTP 500,
     whitespace-only questions, and adapter versions named in local time instead of UTC.
 - **Next:** **Phase 2**. Wait for the user's explicit go, and get the credentials listed at the bottom first.
-- 📋 **Real adapter training** has not been run. Two runs are needed: the real adapter, and
-  `--degrade 0.6` for the rollback demo. Each takes ~10–15 min on the GPU; wait for the user's go.
-  Blocked until the NVIDIA driver and Container Toolkit are installed (needs sudo and a reboot).
+- ✅ **Adapters trained (2026-11-29):** `a20261128-2043` (served test 0.971, golden 0.967, gate passed)
+  and `a20261128-2051-degraded` (served golden 0.533, gate failed, kept for the rollback demo). The files
+  are in `train/outputs/` and `adapters/` (gitignored, not yet in MinIO). Results are in DESIGN §8.
 - **Baseline** (base model, test n=70): accuracy 0.629, invalid-SQL rate 0.157, p95 998 ms on CPU.
 
 ## Commands
@@ -93,8 +93,9 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 
 - **Host.** Ubuntu 22.04.5 (system Python 3.10). The venv uses Python 3.12 via uv to match the image.
   Docker Desktop is also installed; the `default` context (Docker Engine) is the one we use.
-- **NVIDIA driver not installed yet** (nouveau loaded, Secure Boot on). GPU training needs the user to
-  install `nvidia-driver-595-open` (+ MOK enrollment, reboot) and the NVIDIA Container Toolkit.
+- **GPU.** Driver 595 (CUDA 13.2) with Secure Boot on (MOK enrolled), plus the NVIDIA Container Toolkit.
+  `docker run --gpus all` works. The training image is 10.7 GB. Containers write `train/outputs/` as root,
+  so fix it with `docker run --rm -v ./train/outputs:/o --entrypoint chown loopserve-train:gpu -R 1000:1000 /o`.
 
 - **Ports.** llama-server is published on host port **8081** (container port 8080).
   `loopserve.evaluation --llm-url` defaults to 8081.
