@@ -1,0 +1,11 @@
+# ngrok traffic policy: the public tunnel exposes only GitHub's webhook endpoint.
+# Everything else (the Jenkins UI, the API, /login) is answered by ngrok with a 404 and never
+# reaches Jenkins. Use http://localhost:8085 for the UI.
+on_http_request:
+  - expressions:
+      - "!(req.method == 'POST' && req.url.path == '/github-webhook/')"
+    actions:
+      - type: custom-response
+        config:
+          status_code: 404
+          body: "not found"

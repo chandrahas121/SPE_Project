@@ -1,0 +1,76 @@
+# Jenkins Configuration as Code. Everything Jenkins needs is here or in the repo's Jenkinsfile;
+# nothing is configured by clicking. ${VARS} come from the container environment, which
+# docker-compose.yml fills from the repo's gitignored .env. No secret is stored in this file.
+jenkins:
+  systemMessage: "LoopServe CI. Configured as code from infra/jenkins/casc.yaml; changes made in the UI are lost on restart."
+  numExecutors: 2
+  mode: NORMAL
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          name: LoopServe admin
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+unclassified:
+  location:
+    url: "http://localhost:8085/"
+  # GitHub signs each webhook delivery with this secret; unsigned or forged deliveries are rejected.
+  gitHubPluginConfig:
+    hookSecretConfigs:
+      - credentialsId: github-webhook-secret
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - usernamePassword:
+              scope: GLOBAL
+              id: dockerhub
+              description: Docker Hub access token (push codetuscan/loopserve-api)
+              username: "${DOCKERHUB_USERNAME}"
+              password: "${DOCKERHUB_TOKEN}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: github-bot
+              description: GitHub token used for clones and loopserve-bot deploy commits
+              username: "${GITHUB_BOT_USER}"
+              password: "${GITHUB_BOT_TOKEN}"
+          - string:
+              scope: GLOBAL
+              id: github-webhook-secret
+              description: Shared secret for GitHub webhook signatures
+              secret: "${GITHUB_WEBHOOK_SECRET}"
+
+jobs:
+  - script: |
+      pipelineJob('loopserve') {
+        description('Build, test, scan, push and deploy LoopServe. The pipeline itself is the Jenkinsfile in the repo.')
+        properties {
+          githubProjectUrl('https://github.com/chandrahas121/SPE_Project/')
+          pipelineTriggers {
+            triggers {
+              githubPush()
+            }
+          }
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/chandrahas121/SPE_Project.git')
+                  credentials('github-bot')
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }
