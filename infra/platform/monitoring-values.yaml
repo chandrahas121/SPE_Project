@@ -1,0 +1,82 @@
+# Prometheus + Grafana (kube-prometheus-stack), trimmed for a 15 GB laptop.
+#
+#   helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --version 94.4.2 \
+#     -n monitoring --create-namespace -f infra/platform/monitoring-values.yaml --wait
+#
+# Grafana: http://grafana.localhost:8088 (user admin; the chart generates the password:
+#   kubectl -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d)
+# Prometheus: http://prometheus.localhost:8088
+#
+# LoopServe's chart ships a ServiceMonitor; Prometheus picks up every ServiceMonitor in the cluster.
+
+# Not needed locally: alert routing, host-level metrics, Windows.
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+windowsMonitoring:
+  enabled: false
+
+# kind doesn't expose these control-plane endpoints; scraping them only produces "down" targets.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+# Keep only the rules the bundled dashboards need; LoopServe's own rules come with Phase 3.
+defaultRules:
+  create: true
+  rules:
+    alertmanager: false
+    etcd: false
+    kubeControllerManager: false
+    kubeProxy: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    node: false
+    nodeExporterAlerting: false
+    nodeExporterRecording: false
+    windows: false
+
+prometheus:
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    hosts: [prometheus.localhost]
+    paths: [/]
+  prometheusSpec:
+    # Select ServiceMonitors/PodMonitors from every release, not only this chart's.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 2d
+    retentionSize: 1GB
+    scrapeInterval: 15s
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 768Mi}
+
+grafana:
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    hosts: [grafana.localhost]
+    path: /
+  resources:
+    # Grafana 13 is OOM-killed at 256Mi during start-up migrations.
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+prometheusOperator:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 192Mi}
+
+kube-state-metrics:
+  resources:
+    requests: {cpu: 20m, memory: 48Mi}
+    limits: {memory: 128Mi}
