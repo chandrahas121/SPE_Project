@@ -1,0 +1,7 @@
+apiVersion: v2
+name: loopserve
+description: LoopServe text-to-SQL API with a llama.cpp model-server sidecar
+type: application
+version: 0.1.0
+# The app version shown in the UI comes from the image (APP_VERSION build arg), not from here.
+appVersion: "0.1.0"

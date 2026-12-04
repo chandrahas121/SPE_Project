@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "loopserve.name" . }}-models
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+  annotations:
+    # Keep the downloaded model if the app is deleted, so a re-sync doesn't download 530 MB again.
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Delete=false
+spec:
+  # Single-node cluster: every pod lands on the same node, so ReadWriteOnce is shared by all of them.
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.model.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.model.storageSize }}

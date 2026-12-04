@@ -1,0 +1,66 @@
+# Defaults for the LoopServe chart. Per-environment overrides live in deploy/env/<env>/values.yaml;
+# Jenkins (as loopserve-bot) bumps image.tag there, and Argo CD syncs the change.
+
+replicaCount: 1
+
+image:
+  repository: codetuscan/loopserve-api
+  tag: ""  # required; set per environment
+  pullPolicy: IfNotPresent
+
+# Pod label whose value identifies the running ReplicaSet. It is passed to the app as REVISION
+# (downward API) and ends up on every metric, log line and response header.
+# Deployment: pod-template-hash. Argo Rollouts (Phase 3): rollouts-pod-template-hash.
+revisionLabel: pod-template-hash
+
+app:
+  logLevel: INFO
+  logQuestions: true
+  selfRepair: false
+  maxRows: 200
+  sqlTimeoutMs: 2000
+  # Demo only: simulate a bad release for the rollback demo. Keep at 0 otherwise.
+  faultErrorRate: "0"
+  faultLatencyMs: 0
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+
+adapter:
+  version: base  # "base" = no LoRA adapter
+
+llm:
+  # Must stay on the same llama.cpp build as the GGUF converter in train/Dockerfile.
+  image: ghcr.io/ggml-org/llama.cpp:server-b12627
+  threads: 2
+  contextSize: 4096
+  parallel: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 768Mi
+    limits:
+      memory: 1536Mi
+
+model:
+  url: https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf
+  sha256: e1a77721fa97d412f121878223eec81fb4ae6f271e18f922d746711f67b344d1
+  fetchImage: curlimages/curl:8.23.0
+  # The model is downloaded once into this volume and verified on every pod start.
+  storageSize: 2Gi
+  storageClassName: ""  # "" = cluster default (kind: local-path)
+
+service:
+  port: 8000
+
+ingress:
+  enabled: true
+  className: traefik
+  host: loopserve.localhost
+
+serviceMonitor:
+  enabled: true
+  interval: 15s

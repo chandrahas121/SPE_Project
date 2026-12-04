@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "loopserve.name" . }}
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "loopserve.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+    # Only for Prometheus scraping llama-server's own metrics (tokens/s, KV cache).
+    - name: llm-metrics
+      port: 8080
+      targetPort: llm
