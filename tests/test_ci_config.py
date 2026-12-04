@@ -130,10 +130,20 @@ def test_job_builds_this_repo_from_the_jenkinsfile():
     assert re.search(r"branch\('\*/main'\)", script)
 
 
+def _plugins() -> dict[str, str]:
+    lines = (REPO / "infra" / "jenkins" / "plugins.txt").read_text().splitlines()
+    entries = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return dict(entry.split(":", 1) for entry in entries)
+
+
 def test_required_plugins_are_installed():
-    plugins = set((REPO / "infra" / "jenkins" / "plugins.txt").read_text().split())
-    assert {"configuration-as-code", "job-dsl", "workflow-aggregator", "git", "github"} <= plugins
-    assert {"credentials-binding", "timestamper"} <= plugins  # withCredentials, timestamps()
+    plugins = _plugins()
+    assert {"configuration-as-code", "job-dsl", "workflow-aggregator", "git", "github"} <= plugins.keys()
+    assert {"credentials-binding", "timestamper"} <= plugins.keys()  # withCredentials, timestamps()
+
+
+def test_every_plugin_version_is_pinned():
+    assert all(version and version != "latest" for version in _plugins().values())
 
 
 # ---- Jenkinsfile <-> deploy/ <-> kind -------------------------------------------------------------
