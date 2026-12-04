@@ -8,7 +8,7 @@ triggering each other forever: Jenkins' own deploy commit (author loopserve-bot,
 
 Rules, in order:
   1. HEAD was committed by loopserve-bot             -> skip
-  2. HEAD's message contains [skip ci] / [ci skip]   -> skip
+  2. HEAD's subject line contains [skip ci] / [ci skip] -> skip
   3. every file changed since the last successful build is under deploy/ or docs/,
      or is a top-level Markdown file                  -> skip
   4. otherwise                                        -> build
@@ -38,8 +38,10 @@ def decide(author: str, message: str, changed_files: Sequence[str] | None) -> tu
     """Return (should_build, reason). ``changed_files=None`` means the range is unknown."""
     if author.strip() == BOT_AUTHOR:
         return False, f"commit by {BOT_AUTHOR} (GitOps deploy bump)"
-    lowered = message.lower()
-    if any(marker in lowered for marker in SKIP_MARKERS):
+    # Only the subject line counts: a commit body that merely mentions "[skip ci]" (for example one
+    # explaining how the bot's commits are skipped) must still build.
+    subject = message.strip().splitlines()[0].lower() if message.strip() else ""
+    if any(marker in subject for marker in SKIP_MARKERS):
         return False, "[skip ci] in the commit message"
     if changed_files is None:
         return True, "no previous successful build to compare with"
