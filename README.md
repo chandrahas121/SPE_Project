@@ -22,8 +22,10 @@ Kibana and Grafana show each request labelled with the version that served it.
 | API, SQL safety, UI, dataset, evaluation harness | ✅ done |
 | Docker image (tests run inside the build) + Compose stack | ✅ done |
 | Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU; real + degraded adapters trained | ✅ done |
-| Jenkins, kind, Argo CD, ELK, Prometheus/Grafana | 📋 Phase 2 |
-| Tests: 255 unit/fuzz/security/contract + 32 integration, 98.7% coverage, 95% floor in the image build | ✅ done |
+| CI/CD: Jenkins (JCasC) → Docker Hub → GitOps commit → Argo CD → kind; push to serving in ~2.5 min | ✅ done (Phase 2) |
+| Observability: Prometheus/Grafana, ELK with Filebeat and a Kibana dashboard | ✅ done (Phase 2) |
+| GitHub webhook via ngrok (only the webhook path is public, signed deliveries) | ✅ ready; the repo owner adds it in GitHub |
+| Tests: 358 unit/fuzz/security/contract/chart/pipeline + 32 integration, 98.9% coverage, 95% floor in the image build | ✅ done |
 | Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
 | External benchmarks: Spider dev, BIRD mini-dev (evaluation only; results committed in `benchmarks/results/`) | 📋 planned |
 
@@ -50,6 +52,23 @@ docker compose up -d --build        # api on http://localhost:8000, llama-server
 ```
 
 Open http://localhost:8000 and try "Which department has the most students?".
+
+## Platform (CI/CD, Kubernetes, logs, metrics)
+
+The full delivery platform runs on the same laptop: kind with Traefik, Argo CD, Prometheus and
+Grafana, plus Jenkins and ELK in Docker Compose. Setup steps, URLs and logins are in
+[infra/README.md](infra/README.md). Once it's up:
+
+| What | Where |
+|---|---|
+| The app, as deployed by Argo CD | http://loopserve.localhost:8088 |
+| Jenkins | http://localhost:8085 |
+| Argo CD | http://argocd.localhost:8088 |
+| Grafana / Prometheus | http://grafana.localhost:8088 / http://prometheus.localhost:8088 |
+| Kibana ("LoopServe requests" dashboard) | http://localhost:5601 |
+
+To see a change go through the pipeline, edit the release note in
+`loopserve/static/index.html`, push, and refresh the app page when the Jenkins run is green.
 
 ## Development
 
@@ -87,9 +106,12 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 | Path | Contents |
 |---|---|
 | `loopserve/` | FastAPI app, SQL guard and read-only executor, llama.cpp client, metrics, JSON logging, evaluation CLI, UI |
-| `scripts/`, `data/` | Deterministic database and dataset generation, splits and manifest |
+| `scripts/`, `data/` | Deterministic database and dataset generation, splits and manifest; pipeline helpers (build guard, tag bump, deploy check, Kibana dashboard generator) |
 | `tests/` | pytest suite |
 | `train/` | Training pipeline and image |
-| `docs/` | Design document |
+| `Jenkinsfile` | CI/CD pipeline: guard → test → build → scan → push → GitOps commit → verify |
+| `deploy/` | GitOps source of truth: Helm chart, per-environment values (bumped by `loopserve-bot`), Argo CD Application |
+| `infra/` | kind config, platform Helm values, Jenkins and ELK Compose stacks, runbook |
+| `docs/` | Design document, project guide |
 
-The `deploy/`, `infra/`, `ansible/` and `Jenkinsfile` are added in later phases.
+`ansible/` (platform provisioning) is added in Phase 4.
