@@ -1,0 +1,57 @@
+# Jenkins (JCasC) + the ngrok tunnel that carries GitHub's webhook to it.
+#
+#   kind create cluster --config infra/kind/cluster.yaml     # first: creates the "kind" network
+#   DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
+#     docker compose --env-file .env -f infra/jenkins/docker-compose.yml up -d --build
+#
+# UI: http://localhost:8085 (user admin, password JENKINS_ADMIN_PASSWORD in .env).
+# Public webhook URL: https://$NGROK_DOMAIN/github-webhook/ (or: docker logs loopserve-ngrok | grep url=).
+name: loopserve-jenkins
+
+services:
+  jenkins:
+    build: .
+    image: loopserve-jenkins:2.580.3
+    container_name: loopserve-jenkins
+    restart: unless-stopped
+    # The jenkins user (uid 1000) needs the host docker.sock's group to run builds.
+    group_add:
+      - "${DOCKER_GID:-995}"
+    environment:
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?set it in .env}
+      DOCKERHUB_USERNAME: ${DOCKERHUB_USERNAME:?set it in .env}
+      DOCKERHUB_TOKEN: ${DOCKERHUB_TOKEN:?set it in .env}
+      GITHUB_BOT_USER: ${GITHUB_BOT_USER:?set it in .env}
+      GITHUB_BOT_TOKEN: ${GITHUB_BOT_TOKEN:?set it in .env}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set it in .env}
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - kind  # reaches the cluster's ingress at http://loopserve-control-plane for the Verify stage
+
+  ngrok:
+    image: ngrok/ngrok:3.39.13-alpine
+    container_name: loopserve-ngrok
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    # NGROK_DOMAIN is optional: a reserved domain keeps the webhook URL stable across restarts.
+    command:
+      - exec ngrok http http://jenkins:8080 --log stdout --traffic-policy-file /etc/ngrok/policy.yml $${NGROK_DOMAIN:+--url $$NGROK_DOMAIN}
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:?set it in .env}
+      NGROK_DOMAIN: ${NGROK_DOMAIN:-}
+    volumes:
+      - ./ngrok-policy.yml:/etc/ngrok/policy.yml:ro
+    depends_on:
+      - jenkins
+
+networks:
+  kind:
+    external: true
+
+volumes:
+  jenkins-home:
