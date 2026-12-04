@@ -136,6 +136,14 @@ def _plugins() -> dict[str, str]:
     return dict(entry.split(":", 1) for entry in entries)
 
 
+def test_job_parameters_match_the_jenkinsfile():
+    # JCasC re-creates the job on each start; without the parameter there, buildWithParameters
+    # returns 400 until the Jenkinsfile has run once and re-added it.
+    in_jenkinsfile = set(re.findall(r"booleanParam\(name: '([A-Z_]+)'", JENKINSFILE))
+    in_casc = set(re.findall(r"booleanParam\('([A-Z_]+)'", CASC["jobs"][0]["script"]))
+    assert in_jenkinsfile == in_casc == {"FORCE_BUILD"}
+
+
 def test_required_plugins_are_installed():
     plugins = _plugins()
     assert {"configuration-as-code", "job-dsl", "workflow-aggregator", "git", "github"} <= plugins.keys()

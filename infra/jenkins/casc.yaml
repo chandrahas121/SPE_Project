@@ -50,6 +50,11 @@ jobs:
   - script: |
       pipelineJob('loopserve') {
         description('Build, test, scan, push and deploy LoopServe. The pipeline itself is the Jenkinsfile in the repo.')
+        // Same parameter as the Jenkinsfile declares. Defined here too because JCasC re-creates the
+        // job on every Jenkins start, and until the next run the job would otherwise have no parameters.
+        parameters {
+          booleanParam('FORCE_BUILD', false, 'Build even if the guard would skip (bot commit, [skip ci], docs/deploy-only change).')
+        }
         properties {
           githubProjectUrl('https://github.com/chandrahas121/SPE_Project/')
           pipelineTriggers {
