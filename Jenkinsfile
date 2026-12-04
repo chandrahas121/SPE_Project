@@ -33,6 +33,8 @@ pipeline {
     TRIVY_IMAGE = 'aquasec/trivy:0.76.2'
     // Registry login lives only for this build, in the workspace's temp dir.
     DOCKER_CONFIG = "${WORKSPACE}@tmp/docker"
+    // Stream the helper scripts' progress lines live instead of all at once when they exit.
+    PYTHONUNBUFFERED = '1'
   }
 
   stages {
