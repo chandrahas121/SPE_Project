@@ -1,0 +1,31 @@
+# Argo CD Application: the cluster runs whatever deploy/ on main says.
+#
+#   kubectl apply -n argocd -f deploy/argocd/loopserve.yaml
+#
+# Jenkins never touches the cluster. It pushes an image and commits the new tag to
+# deploy/env/local/values.yaml; Argo CD notices the commit (it polls every 60 s) and syncs.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: loopserve
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/chandrahas121/SPE_Project.git
+    targetRevision: main
+    path: deploy/charts/loopserve
+    helm:
+      valueFiles:
+        - ../../env/local/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: loopserve
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

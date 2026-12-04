@@ -1,0 +1,49 @@
+# Argo CD for the kind cluster.
+#
+#   helm upgrade --install argocd argo/argo-cd --version 10.20.2 \
+#     -n argocd --create-namespace -f infra/platform/argocd-values.yaml --wait
+#   kubectl apply -n argocd -f deploy/argocd/loopserve.yaml
+#
+# UI: http://argocd.localhost:8088 (user admin; password:
+#   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+global:
+  domain: argocd.localhost
+
+configs:
+  params:
+    # Traefik serves the UI over plain HTTP on localhost; no TLS inside the cluster.
+    server.insecure: true
+  cm:
+    # Poll Git every 60 s instead of the default 180 s, so a deploy commit lands quickly.
+    timeout.reconciliation: 60s
+
+server:
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {memory: 256Mi}
+
+# Not needed on a single-user laptop cluster: SSO, notifications.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+controller:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 768Mi}
+repoServer:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+redis:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+applicationSet:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 192Mi}
