@@ -1,0 +1,23 @@
+# Single-node kind cluster for LoopServe.
+#
+#   kind create cluster --config infra/kind/cluster.yaml
+#
+# Host ports 80/443 are taken on the laptop (another project's nginx), so the
+# ingress controller's node ports 80/443 are published on 127.0.0.1:8088/8443.
+# The app is then at http://loopserve.localhost:8088 (*.localhost resolves to 127.0.0.1).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: loopserve
+nodes:
+  - role: control-plane
+    labels:
+      ingress-ready: "true"
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 8088
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 8443
+        listenAddress: "127.0.0.1"
+        protocol: TCP

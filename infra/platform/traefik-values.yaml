@@ -1,0 +1,51 @@
+# Traefik ingress controller for the kind cluster.
+#
+#   helm upgrade --install traefik traefik/traefik --version 42.4.3 \
+#     -n traefik --create-namespace -f infra/platform/traefik-values.yaml --wait
+#
+# Why Traefik and not ingress-nginx: ingress-nginx was retired and archived in March 2026
+# (no more security fixes). Traefik serves standard Ingress objects, and Argo Rollouts
+# supports Traefik canaries natively (Phase 3).
+#
+# The pod binds the kind node's ports 80/443 (hostPort); kind publishes those on the
+# laptop as 127.0.0.1:8088/8443 (infra/kind/cluster.yaml).
+nodeSelector:
+  ingress-ready: "true"
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+ports:
+  web:
+    hostPort: 80
+  websecure:
+    hostPort: 443
+
+# A hostPort can't be held by two pods at once, so replace the pod instead of surging.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
+
+service:
+  spec:
+    type: ClusterIP
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+  name: traefik
+
+providers:
+  kubernetesIngress:
+    publishedService:
+      enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 192Mi
