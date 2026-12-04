@@ -1,5 +1,7 @@
 .git
 .venv
+.env
+.env.*
 **/__pycache__
 **/*.pyc
 .pytest_cache
@@ -11,7 +13,7 @@ models/
 adapters/
 # train/ code is needed by the test stage; outputs (adapters, checkpoints) never are
 train/outputs/
-deploy/
+# deploy/ is needed by the chart tests in the test stage; the runtime stage never copies it
 ansible/
 jenkins/
 infra/
