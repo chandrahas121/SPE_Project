@@ -42,6 +42,10 @@ providers:
   kubernetesIngress:
     publishedService:
       enabled: false
+    # Write an address into each Ingress' status. Argo CD reports an Ingress as Progressing
+    # until it has one; 127.0.0.1 is where the kind port mapping makes it reachable.
+    ingressEndpoint:
+      ip: "127.0.0.1"
 
 resources:
   requests:
