@@ -1,0 +1,89 @@
+# Elasticsearch + Kibana on the host (Docker Compose), receiving LoopServe's logs from the
+# Filebeat DaemonSet in kind (infra/elk/filebeat.yaml).
+#
+#   kind create cluster --config infra/kind/cluster.yaml     # first: creates the "kind" network
+#   docker compose -f infra/elk/docker-compose.yml up -d
+#   kubectl apply -f infra/elk/filebeat.yaml
+#
+# Kibana: http://localhost:5601 (dashboard "LoopServe requests"). Elasticsearch: http://localhost:9200.
+#
+# Both run outside the cluster so their ~1.5 GB doesn't count against kind, and they join the
+# "kind" Docker network so Filebeat pods reach Elasticsearch by container name (loopserve-es).
+# Security is off: both ports are published on 127.0.0.1 only, and the data is local demo logs.
+name: loopserve-elk
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    container_name: loopserve-es
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      # The laptop disk is >75% full; don't let the watermark flip indices to read-only.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    mem_limit: 1200m
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    networks:
+      - kind
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.5.7
+    container_name: loopserve-kibana
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://loopserve-es:9200"]'
+      # Kibana 9.5 runs out of V8 heap during start-up at 600 MB.
+      NODE_OPTIONS: --max-old-space-size=1024
+      TELEMETRY_OPTIN: "false"
+    mem_limit: 1400m
+    ports:
+      - "127.0.0.1:5601:5601"
+    networks:
+      - kind
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5601/api/status | grep -q '\"level\":\"available\"' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 40
+      start_period: 60s
+
+  # One-shot: create the data view and import the dashboard once Kibana is up. Idempotent.
+  kibana-setup:
+    image: curlimages/curl:8.23.0
+    container_name: loopserve-kibana-setup
+    volumes:
+      - ./kibana:/kibana:ro
+    networks:
+      - kind
+    depends_on:
+      kibana:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        curl -fsS -X POST 'http://loopserve-kibana:5601/api/saved_objects/_import?overwrite=true' \
+          -H 'kbn-xsrf: true' --form file=@/kibana/loopserve-dashboard.ndjson
+        echo; echo "LoopServe dashboard imported"
+
+networks:
+  kind:
+    external: true
+
+volumes:
+  es-data:

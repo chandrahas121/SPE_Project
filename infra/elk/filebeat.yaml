@@ -1,0 +1,151 @@
+# Filebeat DaemonSet: ships LoopServe's container logs from the kind node to Elasticsearch.
+#
+#   kubectl apply -f infra/elk/filebeat.yaml
+#
+# Only pods in the loopserve namespace are shipped. The API writes one JSON object per line
+# (loopserve/logging_utils.py); Filebeat decodes it into the "app" field, so Kibana can filter
+# on app.status, app.request_id, app.revision, app.total_ms, ... The fields are nested under
+# "app" rather than merged into the root, because some of their names (service, level) clash
+# with ECS fields that Filebeat's index template maps as objects.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: filebeat
+  namespace: logging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filebeat
+rules:
+  # add_kubernetes_metadata reads pod, namespace and node metadata.
+  - apiGroups: [""]
+    resources: [pods, namespaces, nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: filebeat
+subjects:
+  - kind: ServiceAccount
+    name: filebeat
+    namespace: logging
+roleRef:
+  kind: ClusterRole
+  name: filebeat
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-config
+  namespace: logging
+data:
+  filebeat.yml: |
+    filebeat.inputs:
+      - type: filestream
+        id: loopserve-containers
+        paths:
+          - /var/log/containers/*_loopserve_*.log
+        prospector.scanner.symlinks: true
+        parsers:
+          - container: ~
+        processors:
+          - add_kubernetes_metadata:
+              host: ${NODE_NAME}
+              matchers:
+                - logs_path:
+                    logs_path: /var/log/containers/
+          - decode_json_fields:
+              when:
+                equals:
+                  kubernetes.container.name: api
+              fields: [message]
+              target: app
+              add_error_key: true
+
+    output.elasticsearch:
+      hosts: ["http://loopserve-es:9200"]
+      index: "loopserve-%{+yyyy.MM.dd}"
+
+    setup.ilm.enabled: false
+    setup.template.name: loopserve
+    setup.template.pattern: "loopserve-*"
+    setup.template.settings:
+      index.number_of_shards: 1
+      index.number_of_replicas: 0  # single-node cluster
+
+    logging.level: info
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: filebeat
+  namespace: logging
+  labels:
+    app: filebeat
+spec:
+  selector:
+    matchLabels:
+      app: filebeat
+  template:
+    metadata:
+      labels:
+        app: filebeat
+    spec:
+      serviceAccountName: filebeat
+      terminationGracePeriodSeconds: 30
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: filebeat
+          image: docker.elastic.co/beats/filebeat:9.5.7
+          args: ["-c", "/etc/filebeat.yml", "-e"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            runAsUser: 0  # reads the node's root-owned container log files
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 192Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/filebeat.yml
+              subPath: filebeat.yml
+              readOnly: true
+            - name: data
+              mountPath: /usr/share/filebeat/data
+            - name: varlogcontainers
+              mountPath: /var/log/containers
+              readOnly: true
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: filebeat-config
+        - name: data
+          hostPath:
+            path: /var/lib/filebeat-data  # read offsets survive pod restarts
+            type: DirectoryOrCreate
+        - name: varlogcontainers
+          hostPath:
+            path: /var/log/containers
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
