@@ -30,6 +30,9 @@ ENV_LOCAL = REPO / "deploy" / "env" / "local" / "values.yaml"
         ("loopserve-bot", "anything", ["loopserve/api.py"], False),  # the bot never triggers a build
         ("dev", "chore: tidy [skip ci]", ["loopserve/api.py"], False),
         ("dev", "chore: tidy [CI SKIP]", ["loopserve/api.py"], False),
+        # Regression: a body that only mentions the marker must still build (first real pipeline run).
+        ("dev", "feat(ci): add the Jenkinsfile\n\nThe bot commits with [skip ci].", ["Jenkinsfile"], True),
+        ("dev", "", ["loopserve/api.py"], True),
         ("dev", "docs: x", ["docs/DESIGN.md"], False),
         ("dev", "docs: x", ["README.md", "CLAUDE.md"], False),
         ("dev", "deploy: pin adapter", ["deploy/env/local/values.yaml"], False),
