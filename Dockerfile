@@ -18,13 +18,16 @@ RUN pip install -r requirements.txt
 
 # ---------------------------------------------------------------------------
 FROM base AS test
+# helm renders the chart in tests/test_chart.py (same version as on the host).
+COPY --from=alpine/helm:3.22.1 /usr/bin/helm /usr/local/bin/helm
 COPY requirements-dev.txt .
 RUN pip install -r requirements-dev.txt
-COPY pyproject.toml .
+COPY pyproject.toml docker-compose.yml ./
 COPY loopserve/ loopserve/
 COPY scripts/ scripts/
 COPY train/ train/
 COPY data/ data/
+COPY deploy/ deploy/
 COPY tests/ tests/
 # Unit, fuzz, security, contract and regeneration tests (integration/slow/e2e are deselected in
 # pyproject). The floor covers loopserve/, scripts/ and the model-free parts of train/.

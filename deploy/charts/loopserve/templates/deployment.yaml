@@ -1,0 +1,163 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "loopserve.name" . }}
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "loopserve.selectorLabels" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0  # the old pod serves until the new one is ready
+  template:
+    metadata:
+      labels:
+        {{- include "loopserve.selectorLabels" . | nindent 8 }}
+      annotations:
+        loopserve/adapter-version: {{ .Values.adapter.version | quote }}
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Downloads the base model into the shared volume once, and checks its sha256 on every start.
+        - name: fetch-model
+          image: {{ .Values.model.fetchImage }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              if [ -s /models/base.gguf ] && echo "$MODEL_SHA256  /models/base.gguf" | sha256sum -c -s; then
+                echo "base model present and verified"; exit 0
+              fi
+              echo "downloading base model"
+              curl -fL --retry 3 -o /models/base.gguf.part.$HOSTNAME "$MODEL_URL"
+              echo "$MODEL_SHA256  /models/base.gguf.part.$HOSTNAME" | sha256sum -c
+              mv /models/base.gguf.part.$HOSTNAME /models/base.gguf
+          env:
+            - name: MODEL_URL
+              value: {{ .Values.model.url | quote }}
+            - name: MODEL_SHA256
+              value: {{ .Values.model.sha256 | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: api
+          image: {{ include "loopserve.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: LLM_URL
+              value: http://localhost:8080
+            - name: ADAPTER_VERSION
+              value: {{ .Values.adapter.version | quote }}
+            - name: REVISION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['{{ .Values.revisionLabel }}']
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: LOG_LEVEL
+              value: {{ .Values.app.logLevel | quote }}
+            - name: LOG_QUESTIONS
+              value: {{ .Values.app.logQuestions | quote }}
+            - name: SELF_REPAIR
+              value: {{ .Values.app.selfRepair | quote }}
+            - name: MAX_ROWS
+              value: {{ .Values.app.maxRows | quote }}
+            - name: SQL_TIMEOUT_MS
+              value: {{ .Values.app.sqlTimeoutMs | quote }}
+            - name: FAULT_ERROR_RATE
+              value: {{ .Values.app.faultErrorRate | quote }}
+            - name: FAULT_LATENCY_MS
+              value: {{ .Values.app.faultLatencyMs | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            # /readyz also checks that the llama-server sidecar is up.
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+        - name: llm
+          image: {{ .Values.llm.image }}
+          args:
+            - -m
+            - /models/base.gguf
+            {{- if ne .Values.adapter.version "base" }}
+            - --lora
+            - /models/adapters/{{ .Values.adapter.version }}/adapter.gguf
+            {{- end }}
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8080"
+            - -c
+            - {{ .Values.llm.contextSize | quote }}
+            - -np
+            - {{ .Values.llm.parallel | quote }}
+            - -t
+            - {{ .Values.llm.threads | quote }}
+            - --metrics
+          ports:
+            - name: llm
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /health
+              port: llm
+            periodSeconds: 5
+            failureThreshold: 60  # up to 5 minutes to load the model
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: llm
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: llm
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            {{- toYaml .Values.llm.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ include "loopserve.name" . }}-models
