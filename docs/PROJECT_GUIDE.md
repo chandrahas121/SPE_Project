@@ -136,7 +136,6 @@ Both are labelled with the version and revision, so you can see which release se
 | File | What it does |
 |---|---|
 | [README.md](../README.md) | Short overview, status table, quick-start commands |
-| [CLAUDE.md](../CLAUDE.md) | Working notes: rules, status, gotchas and the Phase 3 plan |
 | **[Jenkinsfile](../Jenkinsfile)** | **The CI/CD pipeline** in §3b: Guard → Test → Build → Scan → Push → Deploy (GitOps) → Verify. The real logic is in the `scripts/` helpers, so it can be unit-tested |
 | **[Dockerfile](../Dockerfile)** | **Multi-stage image.** `base` installs the dependencies. `test` copies everything and **runs ruff + pytest + a 95% coverage check during the build**, so a failing test fails the build. `runtime` is the slim image that serves the app (non-root user, health check, uvicorn on port 8000) |
 | **[docker-compose.yml](../docker-compose.yml)** | Local stack with 3 services: `model-download` (fetches the 530 MB model once and checks its sha256), `llm` (llama-server, pinned to build `b12627`, host port 8081) and `api` (our app, port 8000) |

@@ -30,3 +30,7 @@ ansible/**/vault_pass*
 
 # Course/reference PDFs are not part of the project source
 *.pdf
+
+# Local working notes
+/CLAUDE.md
+docs/CLAUDE.md
