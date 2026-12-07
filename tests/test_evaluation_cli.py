@@ -262,3 +262,108 @@ def test_cli_rejects_unknown_target():
     with pytest.raises(SystemExit) as exc:
         ev.main(["--target", "vllm"])
     assert exc.value.code == 2
+
+
+# ---- which revision answered (canary analysis) ---------------------------------------------------
+
+
+def test_api_predictor_records_the_serving_revision():
+    body = {"status": "ok", "sql": "SELECT 1", "rows": [[1]], "served_by": {"revision": "canary1"}}
+    assert _api(lambda r: httpx.Response(200, json=body))("q").served_revision == "canary1"
+    header_only = {"status": "ok", "sql": "SELECT 1", "rows": [[1]]}
+    resp = httpx.Response(200, json=header_only, headers={"X-LoopServe-Revision": "fromheader"})
+    assert _api(lambda r: resp)("q").served_revision == "fromheader"
+    assert _api(lambda r: httpx.Response(200, json=header_only))("q").served_revision is None
+
+
+def test_evaluate_counts_answers_per_revision(db_path, splits):
+    examples = splits["golden"][:4]
+    revisions = iter(["stable", "canary", "canary", None])
+
+    def predict(q):
+        return Prediction("SELECT 1", "invalid_sql", None, 1.0, "x", next(revisions))
+
+    assert ev.evaluate(examples, predict, db_path)["served_revisions"] == {"stable": 1, "canary": 2}
+
+
+@pytest.mark.parametrize(
+    ("served", "passes"),
+    [({"canary": 30}, True), ({"canary": 25, "stable": 5}, False), ({}, False)],
+)
+def test_expect_revision_fails_when_any_answer_came_from_elsewhere(served, passes):
+    report = {"execution_accuracy": 1.0, "served_revisions": served}
+    failures = check_thresholds(report, expect_revision="canary")
+    assert (failures == []) is passes
+    if not passes:
+        assert "expected only canary" in failures[0]
+
+
+def test_wait_for_revision_polls_until_the_service_switches():
+    answers = iter(["stable", "stable", "canary"])
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"revision": next(answers)})
+
+    seen = ev.wait_for_revision(
+        "http://canary:8000", "canary", timeout_s=60, transport=httpx.MockTransport(handler), sleep=lambda s: None
+    )
+    assert seen == "canary" and calls == ["/api/version"] * 3
+
+
+def test_wait_for_revision_gives_up_and_survives_errors():
+    t = [0.0]
+
+    def handler(request):
+        raise httpx.ConnectError("no endpoints")
+
+    seen = ev.wait_for_revision(
+        "http://canary:8000",
+        "canary",
+        timeout_s=10,
+        interval_s=5,
+        transport=httpx.MockTransport(handler),
+        clock=lambda: t[0],
+        sleep=lambda s: t.__setitem__(0, t[0] + s),
+    )
+    assert seen is None and t[0] == 10
+
+
+def test_cli_waits_for_the_canary_then_checks_every_answer(fake_api, monkeypatch, capsys):
+    waited = []
+    monkeypatch.setattr(ev, "wait_for_revision", lambda url, rev, timeout_s: waited.append((url, rev)) or rev)
+    args = ["--split", "golden", "--quiet", "--url", "http://canary:8000"]
+    # fake_api's predictions carry no revision, so the identity check must fail closed.
+    assert ev.main([*args, "--expect-revision", "abc", "--wait-for-revision", "30"]) == 1
+    assert waited == [("http://canary:8000", "abc")]
+    assert "expected only abc" in capsys.readouterr().out
+
+
+def test_cli_fails_fast_when_the_canary_never_serves(monkeypatch, capsys):
+    monkeypatch.setattr(ev, "wait_for_revision", lambda url, rev, timeout_s: "stable")
+    code = ev.main(["--split", "golden", "--expect-revision", "abc", "--wait-for-revision", "30", "--quiet"])
+    assert code == 1
+    assert "still serves revision stable, not abc" in capsys.readouterr().out
+
+
+def test_cli_passes_when_the_canary_answers_everything(monkeypatch, splits, capsys):
+    gold = {e["question"]: e["sql"] for e in splits["golden"]}
+
+    def factory(url, *a, **k):
+        def predict(q):
+            p = ev.predictor_from_completion_fn(lambda _q: (gold[q], 10.0))(q)
+            p.served_revision = "abc"
+            return p
+
+        return predict
+
+    monkeypatch.setattr(ev, "api_predictor", factory)
+    assert ev.main(["--split", "golden", "--quiet", "--expect-revision", "abc", "--min-accuracy", "0.9"]) == 0
+    out = capsys.readouterr().out
+    assert "served by           abc=30" in out and "GATE PASSED" in out
+
+
+def test_cli_rejects_expect_revision_for_the_llm_target():
+    with pytest.raises(SystemExit):
+        ev.main(["--target", "llm", "--expect-revision", "abc"])

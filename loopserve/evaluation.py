@@ -42,6 +42,9 @@ class Prediction:
     rows: list[list[Any]] | None
     latency_ms: float
     error: str | None = None
+    # Which deployed revision answered (API target only). The canary analysis uses it to prove it
+    # graded the canary and not the stable pods behind the same Service name.
+    served_revision: str | None = None
 
 
 Predictor = Callable[[str], Prediction]
@@ -96,9 +99,42 @@ def api_predictor(base_url: str, timeout_s: float = 120.0, *, transport=None) ->
             return Prediction(None, "model_error", None, (time.perf_counter() - t0) * 1000, str(e))
         latency = (time.perf_counter() - t0) * 1000
         rows = body.get("rows") if body.get("status") == "ok" else None
-        return Prediction(body.get("sql"), body.get("status", "model_error"), rows, latency, body.get("error"))
+        revision = (body.get("served_by") or {}).get("revision") or r.headers.get("x-loopserve-revision")
+        return Prediction(
+            body.get("sql"), body.get("status", "model_error"), rows, latency, body.get("error"), revision
+        )
 
     return predict
+
+
+def wait_for_revision(
+    base_url: str,
+    expected: str,
+    *,
+    timeout_s: float,
+    interval_s: float = 5.0,
+    transport=None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
+    """Poll ``/api/version`` until it reports ``expected`` as its revision. Returns the last revision seen.
+
+    Argo Rollouts points the canary Service at the new pods only once they are ready, so right after
+    a canary step starts the Service can still reach the stable pods.
+    """
+    import httpx
+
+    client = httpx.Client(base_url=base_url.rstrip("/"), timeout=10.0, transport=transport)
+    deadline = clock() + timeout_s
+    seen = None
+    while True:
+        try:
+            seen = client.get("/api/version").json().get("revision")
+        except (httpx.HTTPError, ValueError):
+            seen = None
+        if seen == expected or clock() >= deadline:
+            return seen
+        sleep(interval_s)
 
 
 def llama_predictor(llm_url: str, db_path: Path = DEFAULT_DB_PATH, *, transport=None) -> Predictor:
@@ -132,6 +168,7 @@ def evaluate(
     per_example, latencies = [], []
     by_cat: dict[str, list[bool]] = defaultdict(list)
     status_counts: dict[str, int] = defaultdict(int)
+    served_revisions: dict[str, int] = defaultdict(int)
     correct_seen, correct_unseen = [], []
     exact = 0
 
@@ -143,6 +180,8 @@ def evaluate(
         if pred.sql and normalize_sql(pred.sql) == normalize_sql(ex["sql"]):
             exact += 1
         status_counts[pred.status] += 1
+        if pred.served_revision:
+            served_revisions[pred.served_revision] += 1
         by_cat[ex.get("category", "all")].append(correct)
         (correct_unseen if ex.get("unseen_template") else correct_seen).append(correct)
         if pred.status != "model_error":
@@ -188,6 +227,7 @@ def evaluate(
         },
         "accuracy_by_category": {k: acc(v) for k, v in sorted(by_cat.items())},
         "status_counts": dict(status_counts),
+        "served_revisions": dict(served_revisions),
         "examples": per_example,
     }
 
@@ -201,9 +241,15 @@ def check_thresholds(
     max_model_error_rate: float | None = None,
     baseline: dict | None = None,
     max_accuracy_drop: float | None = None,
+    expect_revision: str | None = None,
 ) -> list[str]:
     """Return human-readable descriptions of every failed check (empty = pass)."""
     failures = []
+    if expect_revision is not None:
+        served = report.get("served_revisions") or {}
+        others = {rev: n for rev, n in served.items() if rev != expect_revision}
+        if others or not served:
+            failures.append(f"answers came from revision(s) {others or 'unknown'}, expected only {expect_revision}")
     accuracy = report["execution_accuracy"] or 0.0
     if min_accuracy is not None and accuracy < min_accuracy:
         failures.append(f"execution_accuracy {accuracy:.3f} < {min_accuracy}")
@@ -233,6 +279,8 @@ def summary(report: dict) -> str:
         f"latency p50 / p95   {report['latency_ms']['p50']} / {report['latency_ms']['p95']} ms",
         "by category         " + ", ".join(f"{k}={v}" for k, v in report["accuracy_by_category"].items()),
     ]
+    if report.get("served_revisions"):
+        lines.append("served by           " + ", ".join(f"{k}={v}" for k, v in report["served_revisions"].items()))
     return "\n".join(lines)
 
 
@@ -251,8 +299,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-model-error-rate", type=float)
     p.add_argument("--baseline-report", type=Path, help="compare against this earlier report")
     p.add_argument("--max-accuracy-drop", type=float)
+    p.add_argument(
+        "--expect-revision", help="fail unless every answer comes from this revision (target=api; canary analysis)"
+    )
+    p.add_argument(
+        "--wait-for-revision",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="first wait up to SECONDS until --url serves --expect-revision",
+    )
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
+
+    if args.expect_revision and args.target != "api":
+        p.error("--expect-revision needs --target api")
+    if args.expect_revision and args.wait_for_revision > 0:
+        seen = wait_for_revision(args.url, args.expect_revision, timeout_s=args.wait_for_revision)
+        if seen != args.expect_revision:
+            print(f"GATE FAILED:\n  {args.url} still serves revision {seen}, not {args.expect_revision}")
+            return 1
+        print(f"{args.url} serves revision {seen}")
 
     examples = load_split(args.split)[: args.limit]
     predict = api_predictor(args.url) if args.target == "api" else llama_predictor(args.llm_url, args.db)
@@ -273,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         max_model_error_rate=args.max_model_error_rate,
         baseline=baseline,
         max_accuracy_drop=args.max_accuracy_drop,
+        expect_revision=args.expect_revision,
     )
     if failures:
         print("GATE FAILED:\n  " + "\n  ".join(failures))
@@ -281,7 +349,14 @@ def main(argv: list[str] | None = None) -> int:
         "GATE PASSED"
         if any(
             v is not None
-            for v in (args.min_accuracy, args.max_invalid_rate, args.max_p95_ms, args.max_model_error_rate, baseline)
+            for v in (
+                args.min_accuracy,
+                args.max_invalid_rate,
+                args.max_p95_ms,
+                args.max_model_error_rate,
+                baseline,
+                args.expect_revision,
+            )
         )
         else ""
     )
