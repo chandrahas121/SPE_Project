@@ -14,6 +14,8 @@ adapters/
 train/outputs/
 *.gguf
 *.safetensors
+# Archives of model files handed around between machines
+*.zip
 mlruns/
 
 # Local reports (baseline numbers are copied into docs deliberately)
