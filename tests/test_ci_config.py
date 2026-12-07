@@ -180,7 +180,10 @@ def test_bot_commits_are_skipped_by_the_guard():
 
 def test_verify_stage_reaches_the_kind_ingress():
     assert jenkinsfile_env("APP_URL") == f"http://{KIND['name']}-control-plane"
-    assert jenkinsfile_env("APP_HOST") == CHART_VALUES["ingress"]["host"]
+    # The stable host, not the weighted one: during a canary the weighted host answers with the new
+    # version for a share of requests, which would let Verify pass before the canary is promoted.
+    assert jenkinsfile_env("APP_HOST") == CHART_VALUES["ingress"]["stableHost"]
+    assert jenkinsfile_env("APP_HOST") != CHART_VALUES["ingress"]["host"]
     assert "kind" in JENKINS_COMPOSE["services"]["jenkins"]["networks"]
     assert JENKINS_COMPOSE["networks"]["kind"]["external"] is True
 

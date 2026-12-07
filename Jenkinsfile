@@ -29,7 +29,9 @@ pipeline {
     VALUES_FILE = 'deploy/env/local/values.yaml'
     // The kind node on the "kind" Docker network; its port 80 is the Traefik ingress.
     APP_URL = 'http://loopserve-control-plane'
-    APP_HOST = 'loopserve.localhost'
+    // The stable host reaches only the promoted version: it shows the new build once the canary has
+    // passed every analysis step, never while the canary is still taking a share of the traffic.
+    APP_HOST = 'stable.loopserve.localhost'
     TRIVY_IMAGE = 'aquasec/trivy:0.76.2'
     // Registry login lives only for this build, in the workspace's temp dir.
     DOCKER_CONFIG = "${WORKSPACE}@tmp/docker"
@@ -133,7 +135,9 @@ pipeline {
     stage('Verify') {
       when { environment name: 'SKIP', value: 'false' }
       steps {
-        // Argo CD polls Git (~1 min), then the Deployment rolls out; the old pod serves until then.
+        // Argo CD polls Git (~1 min), then the canary runs: 20% → golden + SLO analysis → 50% → pause →
+        // SLO analysis → promoted (~5 min). If an analysis fails, Rollouts aborts, stable never changes,
+        // and this stage times out and fails the build.
         sh 'python3 -m scripts.verify_deploy --url "$APP_URL" --host "$APP_HOST" --expect-version "$APP_VERSION" --timeout 900'
       }
     }
