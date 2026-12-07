@@ -1,0 +1,35 @@
+# Model artifact server: serves ./adapters read-only to the kind cluster.
+#
+#   docker compose -f infra/artifacts/docker-compose.yml up -d
+#
+# The pod's init container downloads http://loopserve-artifacts/adapters/<version>/adapter.gguf
+# and checks its sha256 (from deploy/env/<env>/values.yaml) before llama-server loads it.
+# A stand-in for the MinIO registry planned in Phase 4: the pod side (URL + sha256 check) stays
+# the same when the store behind it changes. Adapters reach ./adapters from train/outputs/<version>/.
+name: loopserve-artifacts
+
+services:
+  artifacts:
+    image: nginx:1.30.8-alpine
+    container_name: loopserve-artifacts
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    volumes:
+      - ../../adapters:/srv/adapters:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:8099:80"  # only for checking from the laptop
+    networks:
+      - kind
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  kind:
+    external: true
