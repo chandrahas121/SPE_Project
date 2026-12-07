@@ -1,0 +1,36 @@
+# Argo Rollouts: canary releases with automatic rollback for the LoopServe Rollout.
+#
+#   helm upgrade --install argo-rollouts argo/argo-rollouts --version 2.43.12 \
+#     -n argo-rollouts --create-namespace -f infra/platform/argo-rollouts-values.yaml --wait
+#
+# Dashboard: http://rollouts.localhost:8088 (read-only; shows the canary steps and analysis runs).
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# Only Traefik is used for traffic splitting; leave out RBAC for the other providers.
+providerRBAC:
+  enabled: true
+  providers:
+    istio: false
+    smi: false
+    ambassador: false
+    awsLoadBalancerController: false
+    awsAppMesh: false
+    traefik: true
+    apisix: false
+    contour: false
+    glooPlatform: false
+
+dashboard:
+  enabled: true
+  readonly: true
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    hosts: [rollouts.localhost]

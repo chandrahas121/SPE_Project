@@ -1,0 +1,10 @@
+# metrics-server: pod CPU/memory for the HorizontalPodAutoscaler and `kubectl top`.
+#
+#   helm upgrade --install metrics-server metrics-server/metrics-server --version 3.14.0 \
+#     -n kube-system -f infra/platform/metrics-server-values.yaml --wait
+args:
+  # kind's kubelet serves a self-signed certificate.
+  - --kubelet-insecure-tls
+resources:
+  requests: {cpu: 20m, memory: 48Mi}
+  limits: {memory: 128Mi}
