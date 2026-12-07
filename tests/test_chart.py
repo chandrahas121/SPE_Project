@@ -269,7 +269,7 @@ def test_golden_split_ships_in_the_runtime_image():
 
 
 def test_base_model_has_no_lora_and_fetches_no_adapter():
-    objs = render()
+    objs = render("--set", "adapter.version=base", "--set", "adapter.sha256=")
     assert "--lora" not in container(objs, "llm")["args"]
     assert env(container(objs, "api"))["ADAPTER_VERSION"]["value"] == "base"
     assert "ADAPTER_URL" not in {e["name"] for e in pod_spec(objs)["initContainers"][0]["env"]}
@@ -355,3 +355,13 @@ def test_grafana_dashboard_configmap_carries_the_generated_json():
     assert cm["metadata"]["labels"]["grafana_dashboard"] == "1"
     shipped = json.loads(cm["data"]["loopserve.json"])
     assert shipped == json.loads((CHART / "dashboards" / "loopserve.json").read_text())
+
+
+def test_environment_adapter_is_served_with_its_checksum():
+    """Whatever deploy/env/local names, it renders: a non-base adapter must carry a valid sha256."""
+    adapter = yaml.safe_load(ENV_LOCAL.read_text())["adapter"]
+    objs = render()
+    if adapter["version"] != "base":
+        assert re.fullmatch(r"[0-9a-f]{64}", adapter["sha256"])
+        fenv = {e["name"]: e["value"] for e in pod_spec(objs)["initContainers"][0]["env"]}
+        assert fenv["ADAPTER_SHA256"] == adapter["sha256"]

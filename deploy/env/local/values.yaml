@@ -4,4 +4,7 @@ image:
   tag: "752b232"
 
 adapter:
-  version: base
+  # Fine-tuned LoRA (served golden 0.967 vs base 0.667). sha256 from train/outputs/<version>/metadata.json;
+  # the pod refuses to start if the downloaded file doesn't match.
+  version: a20261128-2043
+  sha256: 04871c2d45649975d5927efa862eb04b035359482c8acc3fbdd4fddeb76dc883
