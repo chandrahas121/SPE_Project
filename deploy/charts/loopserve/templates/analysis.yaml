@@ -1,0 +1,96 @@
+# Checks a canary must pass before it gets more traffic. Any failure aborts the rollout and
+# Argo Rollouts sends all traffic back to stable (automatic rollback).
+#
+# 1. Golden questions: the canary, as served (quantized base + LoRA on CPU), answers the 30 golden
+#    questions through its own Service. Same evaluation code as the training gate; exit code 1 = fail.
+#    Rollouts points the canary Service at the new pods only once they're ready, so the Job first
+#    waits until that Service serves the canary's revision, and fails if any answer comes from
+#    another revision (it would otherwise grade the stable pods and pass a broken release).
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "loopserve.name" . }}-golden
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: revision
+  metrics:
+    - name: golden-accuracy
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 480
+            ttlSecondsAfterFinished: 600
+            template:
+              spec:
+                restartPolicy: Never
+                securityContext:
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: golden
+                    image: {{ include "loopserve.image" . }}
+                    command:
+                      - python
+                      - -m
+                      - loopserve.evaluation
+                      - --split
+                      - golden
+                      - --target
+                      - api
+                      - --url
+                      - http://{{ include "loopserve.name" . }}-canary:{{ .Values.service.port }}
+                      - --min-accuracy
+                      - {{ .Values.analysis.golden.minAccuracy | quote }}
+                      - --max-invalid-rate
+                      - {{ .Values.analysis.golden.maxInvalidRate | quote }}
+                      - --max-model-error-rate
+                      - {{ .Values.analysis.golden.maxModelErrorRate | quote }}
+                      - --expect-revision
+                      - "{{ "{{" }}args.revision{{ "}}" }}"
+                      - --wait-for-revision
+                      - {{ .Values.analysis.golden.waitForCanarySeconds | quote }}
+                    resources:
+                      requests: {cpu: 50m, memory: 96Mi}
+                      limits: {memory: 256Mi}
+                    securityContext:
+                      {{- include "loopserve.restrictedSecurityContext" . | nindent 22 }}
+---
+# 2. SLOs from Prometheus, on the canary's own metrics only (label revision = its ReplicaSet hash).
+#    No traffic yet counts as passing (the `or vector(...)` defaults), so a quiet canary isn't failed
+#    for lack of data; the golden Job above always sends it traffic.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "loopserve.name" . }}-slo
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: revision
+  metrics:
+    - name: model-error-ratio
+      interval: {{ .Values.analysis.slo.interval }}
+      count: {{ .Values.analysis.slo.count }}
+      failureLimit: 1
+      successCondition: result[0] <= {{ .Values.analysis.slo.maxModelErrorRatio }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.slo.prometheusAddress }}
+          query: |
+            (sum(rate(loopserve_requests_total{revision="{{ "{{" }}args.revision{{ "}}" }}",status="model_error"}[2m])) or vector(0))
+            /
+            (sum(rate(loopserve_requests_total{revision="{{ "{{" }}args.revision{{ "}}" }}"}[2m])) > 0 or vector(1))
+    - name: p95-latency-seconds
+      interval: {{ .Values.analysis.slo.interval }}
+      count: {{ .Values.analysis.slo.count }}
+      failureLimit: 1
+      successCondition: result[0] < {{ .Values.analysis.slo.maxP95Seconds }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.slo.prometheusAddress }}
+          query: |
+            (histogram_quantile(0.95, sum by (le) (rate(loopserve_request_latency_seconds_bucket{revision="{{ "{{" }}args.revision{{ "}}" }}"}[2m]))) > 0)
+            or vector(0)

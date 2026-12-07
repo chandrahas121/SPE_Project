@@ -1,0 +1,44 @@
+# Traefik routing. Argo Rollouts sets the weights in the TraefikService during a canary
+# (stable 100 / canary 0 when no rollout is in progress).
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: {{ include "loopserve.name" . }}
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  weighted:
+    services:
+      - name: {{ include "loopserve.name" . }}-stable
+        port: {{ .Values.service.port }}
+        weight: 100
+      - name: {{ include "loopserve.name" . }}-canary
+        port: {{ .Values.service.port }}
+        weight: 0
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ include "loopserve.name" . }}
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  entryPoints: [{{ .Values.ingress.entryPoint }}]
+  routes:
+    # Users: split between stable and canary by weight.
+    - match: Host(`{{ .Values.ingress.host }}`)
+      kind: Rule
+      services:
+        - name: {{ include "loopserve.name" . }}
+          kind: TraefikService
+    # Direct to one side: Jenkins verifies the stable host; the canary host is for comparing in a browser.
+    - match: Host(`{{ .Values.ingress.stableHost }}`)
+      kind: Rule
+      services:
+        - name: {{ include "loopserve.name" . }}-stable
+          port: {{ .Values.service.port }}
+    - match: Host(`{{ .Values.ingress.canaryHost }}`)
+      kind: Rule
+      services:
+        - name: {{ include "loopserve.name" . }}-canary
+          port: {{ .Values.service.port }}

@@ -1,17 +1,15 @@
 # Defaults for the LoopServe chart. Per-environment overrides live in deploy/env/<env>/values.yaml;
 # Jenkins (as loopserve-bot) bumps image.tag there, and Argo CD syncs the change.
 
-replicaCount: 1
-
 image:
   repository: codetuscan/loopserve-api
   tag: ""  # required; set per environment
   pullPolicy: IfNotPresent
 
 # Pod label whose value identifies the running ReplicaSet. It is passed to the app as REVISION
-# (downward API) and ends up on every metric, log line and response header.
-# Deployment: pod-template-hash. Argo Rollouts (Phase 3): rollouts-pod-template-hash.
-revisionLabel: pod-template-hash
+# (downward API) and ends up on every metric, log line and response header. Argo Rollouts puts
+# this label on each ReplicaSet it creates; the SLO analysis selects the canary's metrics by it.
+revisionLabel: rollouts-pod-template-hash
 
 app:
   logLevel: INFO
@@ -31,11 +29,17 @@ app:
 
 adapter:
   version: base  # "base" = no LoRA adapter
+  # Required for any version other than base: the sha256 of adapter.gguf (train/outputs/<v>/metadata.json).
+  sha256: ""
+  # The init container downloads <baseUrl>/<version>/adapter.gguf (infra/artifacts serves ./adapters).
+  baseUrl: http://loopserve-artifacts/adapters
 
 llm:
   # Must stay on the same llama.cpp build as the GGUF converter in train/Dockerfile.
   image: ghcr.io/ggml-org/llama.cpp:server-b12627
-  threads: 2
+  # 2 threads gave p95 3.4–4.3 s under canary + loadgen traffic (over the 3 s SLO) on a host with idle
+  # cores; 4 matches the Compose stack, where the base model measured p95 0.6 s.
+  threads: 4
   contextSize: 4096
   parallel: 2
   resources:
@@ -49,18 +53,71 @@ model:
   url: https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf
   sha256: e1a77721fa97d412f121878223eec81fb4ae6f271e18f922d746711f67b344d1
   fetchImage: curlimages/curl:8.23.0
-  # The model is downloaded once into this volume and verified on every pod start.
+  # The model (and adapters) are downloaded once into this volume and verified on every pod start.
   storageSize: 2Gi
   storageClassName: ""  # "" = cluster default (kind: local-path)
 
 service:
   port: 8000
 
+# Canary release (Argo Rollouts). Traffic moves stable → canary in these steps; an analysis that
+# fails aborts the rollout and sends all traffic back to stable.
+canary:
+  firstWeight: 20
+  secondWeight: 50
+  pauseSeconds: 60
+
+analysis:
+  # Golden-question Job: the canary must answer the 30 golden questions this well. Calibrated from the
+  # served models: base 0.667, adapter a20261128-2043 0.967, degraded adapter 0.533.
+  golden:
+    minAccuracy: "0.6"
+    maxInvalidRate: "0.2"
+    maxModelErrorRate: "0"
+    # How long the Job waits for the canary Service to reach the new pods (model download + warm-up).
+    waitForCanarySeconds: "240"
+  # Prometheus SLOs on the canary's own metrics (selected by its revision label).
+  slo:
+    prometheusAddress: http://monitoring-kube-prometheus-prometheus.monitoring:9090
+    maxModelErrorRatio: "0.05"   # model_error is the only status that counts as a server error
+    # Calibrated on the laptop under canary + loadgen traffic (CPU llama.cpp, several pods): good
+    # releases measured p95 2.7 s (stable) to 3.5 s (canary, which also answers the heavier golden
+    # questions). The earlier 3 s, from one idle pod, failed good releases.
+    maxP95Seconds: "5"
+    interval: 30s
+    count: 4
+
+# Traefik routing: the main host is split between stable and canary by weight; the other two
+# hosts reach one side directly (Jenkins' Verify stage watches the stable host).
 ingress:
-  enabled: true
-  className: traefik
   host: loopserve.localhost
+  stableHost: stable.loopserve.localhost
+  canaryHost: canary.loopserve.localhost
+  entryPoint: web
+
+hpa:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilization: 70
+
+# Steady trickle of questions through the main host, so SLO analysis and the HPA have traffic.
+loadgen:
+  enabled: false
+  replicas: 1
+  intervalSeconds: 2
+  image: curlimages/curl:8.23.0
+  target: http://traefik.traefik.svc.cluster.local
+  questions:
+    - How many students are there?
+    - Which department has the most students?
+    - What is the average GPA in each department?
+    - Who teaches Machine Learning?
+    - How many courses does the Physics department offer?
 
 serviceMonitor:
   enabled: true
   interval: 15s
+
+grafanaDashboard:
+  enabled: true

@@ -9,6 +9,7 @@ spec:
   selector:
     matchLabels:
       {{- include "loopserve.selectorLabels" . | nindent 6 }}
+      loopserve/service: metrics
   endpoints:
     - port: http
       path: /metrics

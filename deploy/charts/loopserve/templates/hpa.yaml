@@ -1,0 +1,27 @@
+{{- if .Values.hpa.enabled }}
+# Scales the Rollout on CPU (llama-server inference is CPU-bound). metrics-server must be installed.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "loopserve.name" . }}
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    name: {{ include "loopserve.name" . }}
+  minReplicas: {{ .Values.hpa.minReplicas }}
+  maxReplicas: {{ .Values.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.hpa.targetCPUUtilization }}
+  behavior:
+    scaleDown:
+      # Each pod costs ~1 GB of RAM on the laptop; don't flap.
+      stabilizationWindowSeconds: 120
+{{- end }}

@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
 COPY --from=alpine/helm:3.22.1 /usr/bin/helm /usr/local/bin/helm
 COPY requirements-dev.txt .
 RUN pip install -r requirements-dev.txt
-COPY pyproject.toml docker-compose.yml docker-compose.adapter.yml Jenkinsfile ./
+COPY pyproject.toml docker-compose.yml docker-compose.adapter.yml Jenkinsfile Dockerfile ./
 COPY loopserve/ loopserve/
 COPY scripts/ scripts/
 COPY train/ train/
@@ -46,6 +46,8 @@ LABEL org.opencontainers.image.title="loopserve-api" \
 COPY loopserve/ loopserve/
 # The database is owned by root and read-only for the app user (defence in depth).
 COPY data/university.db data/manifest.json data/
+# The canary's golden-question analysis Job runs this image: python -m loopserve.evaluation --split golden.
+COPY data/splits/golden.jsonl data/splits/
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 ENV APP_VERSION=${APP_VERSION} \
     DB_PATH=/app/data/university.db

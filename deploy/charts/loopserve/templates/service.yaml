@@ -1,17 +1,28 @@
+# Three Services over the same pods:
+#   loopserve-stable / loopserve-canary  Argo Rollouts adds the ReplicaSet hash to their selectors, so
+#                                        each reaches only one version. Traefik splits traffic between them.
+#   loopserve                            every pod, for Prometheus (the ServiceMonitor selects only this one,
+#                                        so pods aren't scraped three times).
+{{- range $role := list "stable" "canary" "metrics" }}
+---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "loopserve.name" . }}
+  name: {{ include "loopserve.name" $ }}{{ if ne $role "metrics" }}-{{ $role }}{{ end }}
   labels:
-    {{- include "loopserve.labels" . | nindent 4 }}
+    {{- include "loopserve.labels" $ | nindent 4 }}
+    loopserve/service: {{ $role }}
 spec:
   selector:
-    {{- include "loopserve.selectorLabels" . | nindent 4 }}
+    {{- include "loopserve.selectorLabels" $ | nindent 4 }}
   ports:
     - name: http
-      port: {{ .Values.service.port }}
+      port: {{ $.Values.service.port }}
       targetPort: http
-    # Only for Prometheus scraping llama-server's own metrics (tokens/s, KV cache).
+    {{- if eq $role "metrics" }}
+    # llama-server's own metrics (tokens/s, KV cache).
     - name: llm-metrics
       port: 8080
       targetPort: llm
+    {{- end }}
+{{- end }}

@@ -1,19 +1,48 @@
-apiVersion: apps/v1
-kind: Deployment
+{{- $hasAdapter := include "loopserve.hasAdapter" . -}}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: {{ include "loopserve.name" . }}
   labels:
     {{- include "loopserve.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  {{- if not .Values.hpa.enabled }}
+  replicas: 1
+  {{- end }}
+  {{- /* With the HPA on, replicas is left out so Argo CD doesn't reset what the HPA chose. */}}
+  revisionHistoryLimit: 3
   selector:
     matchLabels:
       {{- include "loopserve.selectorLabels" . | nindent 6 }}
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0  # the old pod serves until the new one is ready
+    canary:
+      stableService: {{ include "loopserve.name" . }}-stable
+      canaryService: {{ include "loopserve.name" . }}-canary
+      trafficRouting:
+        traefik:
+          weightedTraefikServiceName: {{ include "loopserve.name" . }}
+      steps:
+        - setWeight: {{ .Values.canary.firstWeight }}
+        # Quality gate: the canary must answer the golden questions well, with no model errors.
+        - analysis:
+            templates:
+              - templateName: {{ include "loopserve.name" . }}-golden
+            args:
+              - name: revision
+                valueFrom:
+                  podTemplateHashValue: Latest
+        - setWeight: {{ .Values.canary.secondWeight }}
+        - pause:
+            duration: {{ .Values.canary.pauseSeconds }}s
+        # SLO gate on real (weighted) traffic. Not run during the golden Job: its burst of 30 heavy
+        # questions at one pod measured p95 up to 6.4 s while user traffic stayed at 1.9–2.4 s.
+        - analysis:
+            templates:
+              - templateName: {{ include "loopserve.name" . }}-slo
+            args:
+              - name: revision
+                valueFrom:
+                  podTemplateHashValue: Latest
   template:
     metadata:
       labels:
@@ -25,25 +54,41 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        # Downloads the base model into the shared volume once, and checks its sha256 on every start.
+        # Downloads the base model (and the adapter, if any) into the shared volume once, and checks
+        # every file's sha256 on every start. A wrong checksum stops the pod before it serves anything.
         - name: fetch-model
           image: {{ .Values.model.fetchImage }}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -e
-              if [ -s /models/base.gguf ] && echo "$MODEL_SHA256  /models/base.gguf" | sha256sum -c -s; then
-                echo "base model present and verified"; exit 0
+              fetch() {  # fetch <url> <sha256> <dest>
+                if [ -s "$3" ] && echo "$2  $3" | sha256sum -c -s; then
+                  echo "present and verified: $3"; return 0
+                fi
+                echo "downloading $1"
+                mkdir -p "$(dirname "$3")"
+                curl -fL --retry 3 -o "$3.part.$HOSTNAME" "$1"
+                echo "$2  $3.part.$HOSTNAME" | sha256sum -c
+                mv "$3.part.$HOSTNAME" "$3"
+              }
+              fetch "$MODEL_URL" "$MODEL_SHA256" /models/base.gguf
+              if [ -n "$ADAPTER_VERSION" ]; then
+                fetch "$ADAPTER_URL" "$ADAPTER_SHA256" "/models/adapters/$ADAPTER_VERSION/adapter.gguf"
               fi
-              echo "downloading base model"
-              curl -fL --retry 3 -o /models/base.gguf.part.$HOSTNAME "$MODEL_URL"
-              echo "$MODEL_SHA256  /models/base.gguf.part.$HOSTNAME" | sha256sum -c
-              mv /models/base.gguf.part.$HOSTNAME /models/base.gguf
           env:
             - name: MODEL_URL
               value: {{ .Values.model.url | quote }}
             - name: MODEL_SHA256
               value: {{ .Values.model.sha256 | quote }}
+            {{- if $hasAdapter }}
+            - name: ADAPTER_VERSION
+              value: {{ .Values.adapter.version | quote }}
+            - name: ADAPTER_URL
+              value: {{ printf "%s/%s/adapter.gguf" (trimSuffix "/" .Values.adapter.baseUrl) .Values.adapter.version | quote }}
+            - name: ADAPTER_SHA256
+              value: {{ .Values.adapter.sha256 | quote }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -61,6 +106,9 @@ spec:
           env:
             - name: LLM_URL
               value: http://localhost:8080
+            # The API warms each of llama-server's slots before reporting ready (same value as -np).
+            - name: LLM_SLOTS
+              value: {{ .Values.llm.parallel | quote }}
             - name: ADAPTER_VERSION
               value: {{ .Values.adapter.version | quote }}
             - name: REVISION
@@ -101,18 +149,13 @@ spec:
           resources:
             {{- toYaml .Values.app.resources | nindent 12 }}
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 10001
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
+            {{- include "loopserve.restrictedSecurityContext" . | nindent 12 }}
         - name: llm
           image: {{ .Values.llm.image }}
           args:
             - -m
             - /models/base.gguf
-            {{- if ne .Values.adapter.version "base" }}
+            {{- if $hasAdapter }}
             - --lora
             - /models/adapters/{{ .Values.adapter.version }}/adapter.gguf
             {{- end }}

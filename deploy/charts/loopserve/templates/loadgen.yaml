@@ -1,0 +1,77 @@
+{{- if .Values.loadgen.enabled }}
+# Sends a steady trickle of questions through Traefik (so the canary gets its share by weight).
+# Gives the SLO analysis and the HPA traffic during demos. Off by default.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "loopserve.name" . }}-loadgen
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+    app.kubernetes.io/component: loadgen
+spec:
+  replicas: {{ .Values.loadgen.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "loopserve.name" . }}-loadgen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "loopserve.name" . }}-loadgen
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: loadgen
+          image: {{ .Values.loadgen.image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                while IFS= read -r q; do
+                  [ -z "$q" ] && continue
+                  curl -s -o /dev/null -w "%{http_code} %{time_total}s $q\n" \
+                    -H "Host: $HOST" -H "Content-Type: application/json" \
+                    --data "{\"question\": \"$q\"}" "$TARGET/api/query" || true
+                  sleep "$INTERVAL"
+                done < /etc/loadgen/questions
+              done
+          env:
+            - name: TARGET
+              value: {{ .Values.loadgen.target | quote }}
+            - name: HOST
+              value: {{ .Values.ingress.host | quote }}
+            - name: INTERVAL
+              value: {{ .Values.loadgen.intervalSeconds | quote }}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            # The curl image names its user (curl_user) instead of giving a uid, so Kubernetes can't
+            # verify runAsNonRoot without the number.
+            runAsUser: 100
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: questions
+              mountPath: /etc/loadgen
+      volumes:
+        - name: questions
+          configMap:
+            name: {{ include "loopserve.name" . }}-loadgen
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "loopserve.name" . }}-loadgen
+  labels:
+    {{- include "loopserve.labels" . | nindent 4 }}
+data:
+  questions: |
+    {{- range .Values.loadgen.questions }}
+    {{ . }}
+    {{- end }}
+{{- end }}
