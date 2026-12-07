@@ -20,15 +20,16 @@ fine-tuned version of the model. The path is:
 
 ```
 git push → GitHub webhook → Jenkins (test, build image) → Docker Hub
-        → bot commit in deploy/ → Argo CD → Kubernetes → (Phase 3: canary → automatic rollback if bad)
+        → bot commit in deploy/ → Argo CD → Kubernetes canary → automatic rollback if bad
 ```
 
 Logs go to ELK (Kibana) and metrics go to Prometheus (Grafana). Each request is tagged with the
 version that served it.
 
-**Status in one line:** Part 1 is finished and well tested, and a fine-tuned model reaches 97.1%
-accuracy. Part 2's pipeline works end to end (Phase 2, Dec 4): a push reaches the browser in about
-2.5 minutes. Still to come: the canary with rollback (Phase 3), and Vault, Ansible and MLflow (Phase 4).
+**Status in one line:** Part 1 is finished and well tested, and the fine-tuned model (97.1%) now
+serves production. Part 2 works end to end: a push is tested, built, released through a canary and
+rolled back automatically if it's bad (Phases 2–3). Still to come: Vault, Ansible and MLflow (Phase 4),
+and the Spider/BIRD benchmarks.
 
 ---
 
@@ -50,6 +51,7 @@ accuracy. Part 2's pipeline works end to end (Phase 2, Dec 4): a push reaches th
 | 1.5 | Moved to Ubuntu. Testing pass: fuzz, security, contract, regeneration and integration tests; 95% coverage floor. The pass found and fixed 4 real bugs | `test(...)`, `fix(safety)`, `fix(api)`, `fix(train)` |
 | Nov 29 | First real adapters trained on the GPU: a good one (97.1%) and a deliberately bad one for the rollback demo | `fix(train): use batch size 2 …`, `docs: add results from the first trained adapters` |
 | 2 | kind + Traefik → Helm chart → Jenkins with JCasC + ngrok → Jenkinsfile and its helper scripts → Argo CD → first pipeline runs → Prometheus/Grafana → ELK + Kibana dashboard | `build(k8s): …` … `feat(elk): add the LoopServe Kibana dashboard as code` |
+| 3 | Argo Rollouts + metrics-server → adapter file server → evaluation checks which revision answered → model warm-up → canary chart (golden + SLO analysis, HPA, Grafana dashboard) → Jenkins verifies the stable host → serve the fine-tuned adapter | `build(k8s): add Argo Rollouts …` … `deploy: serve the fine-tuned adapter …` |
 
 Run `git log --oneline` to see every commit in order. Commits by `loopserve-bot` are Jenkins'
 deploy commits.
@@ -110,13 +112,17 @@ Jenkins (localhost:8085), running the Jenkinsfile:
    6 Deploy  scripts/bump_image_tag.py changes ONE line, image.tag in deploy/env/local/values.yaml,
              and loopserve-bot commits and pushes it to GitHub
    │
-   ▼  Argo CD (inside kind) checks GitHub every 60 s, sees the new tag, updates the Deployment
-Kubernetes: starts the new pod (init container verifies the model, api + llama-server start),
-            waits until /readyz is green, then removes the old pod. No downtime
+   ▼  Argo CD (inside kind) checks GitHub every 60 s, sees the new tag, updates the Rollout
+Argo Rollouts: starts a canary pod next to the stable one (init container verifies model + adapter
+            checksums; the API warms the model before it reports ready), then:
+            20% of users → canary   + a Job asks it the 30 golden questions (accuracy ≥ 0.6, no errors)
+            50% of users → canary   + Prometheus checks its error ratio and p95 latency
+            100%                    the canary becomes the new stable version
+            Any failed check → abort: all users go back to the old version automatically
    │
    ▼
-Jenkins 7 Verify  scripts/verify_deploy.py: polls http://loopserve.localhost/api/version until it
-                  reports the new version, then asks one question to check it answers
+Jenkins 7 Verify  scripts/verify_deploy.py: polls http://stable.loopserve.localhost/api/version until
+                  it reports the new version (i.e. it was promoted), then asks one question
 You: refresh http://loopserve.localhost:8088 → the change is there
 ```
 
@@ -172,6 +178,7 @@ Both are labelled with the version and revision, so you can see which release se
 | [bump_image_tag.py](../scripts/bump_image_tag.py) | Jenkins' **Deploy** stage: changes the one `image.tag` line in the values file and rejects anything that isn't a valid Docker tag |
 | [verify_deploy.py](../scripts/verify_deploy.py) | Jenkins' **Verify** stage: waits until the cluster serves the new version, then sends a smoke query |
 | [kibana_dashboard.py](../scripts/kibana_dashboard.py) | Generates the Kibana dashboard file (**dashboard as code**). Run it after editing the panels |
+| [grafana_dashboard.py](../scripts/grafana_dashboard.py) | Generates the Grafana dashboard that ships with the chart; its SLO lines come from the chart values |
 
 The four helpers use only the standard library, because they run inside the Jenkins container.
 
@@ -211,8 +218,8 @@ only if it scores well on the test set.
 
 | File | What it does |
 |---|---|
-| **[charts/loopserve/](../deploy/charts/loopserve/)** | **Helm chart** for the app. `templates/deployment.yaml` is the pod: an init container downloads the model once and checks its sha256, then `api` (our image) and `llm` (llama-server) run side by side. Also a Service, an Ingress (`loopserve.localhost`), a PVC that caches the model, and a ServiceMonitor so Prometheus scrapes it |
-| **[env/local/values.yaml](../deploy/env/local/values.yaml)** | **The file Jenkins bumps.** It holds the image tag being deployed and the adapter version. Each bot commit changes one line here |
+| **[charts/loopserve/](../deploy/charts/loopserve/)** | **Helm chart** for the app. `templates/rollout.yaml` is the pod and its **canary steps**: an init container downloads the model (and adapter) and checks their sha256, then `api` (our image) and `llm` (llama-server) run side by side. `analysis.yaml` holds the two checks a canary must pass (golden-question Job, Prometheus SLOs). `routing.yaml` splits traffic with Traefik. Also Services, an HPA, an optional load generator, a PVC that caches the model, a ServiceMonitor, and the Grafana dashboard |
+| **[env/local/values.yaml](../deploy/env/local/values.yaml)** | **The file that says what runs.** The image tag (Jenkins bumps it) and the adapter version + sha256 (you change it to ship a new model) |
 | [argocd/loopserve.yaml](../deploy/argocd/loopserve.yaml) | The Argo CD Application: "render the chart with that values file from `main`, keep the cluster equal to it, undo manual changes" |
 
 ### 📁 `infra/`: the platform around the app
@@ -224,11 +231,12 @@ only if it scores well on the test set.
 | [platform/](../infra/platform/) | Helm settings for Traefik (ingress), Argo CD and Prometheus/Grafana, trimmed to fit 15 GB of RAM |
 | **[jenkins/](../infra/jenkins/)** | Jenkins as code: `Dockerfile` (Jenkins + Docker CLI + 76 pinned plugins), `casc.yaml` (users, credentials and the pipeline job, all from YAML), `docker-compose.yml` (Jenkins on 8085 + the ngrok tunnel), `ngrok-policy.yml` (only the webhook path is public) |
 | **[elk/](../infra/elk/)** | `docker-compose.yml` (Elasticsearch + Kibana, plus a one-shot job that imports the dashboard), `filebeat.yaml` (the log shipper running in kind), `kibana/loopserve-dashboard.ndjson` (generated dashboard) |
+| [artifacts/](../infra/artifacts/) | A read-only file server for the trained adapters; pods download from it and check the checksum (MinIO replaces it in Phase 4) |
 
 Secrets (Docker Hub token, GitHub token, ngrok token, passwords) live only in the gitignored
 `.env` file in the repo root. Jenkins reads them from there; nothing secret is committed.
 
-### 📁 `tests/`: proof that it works (358 default tests + 32 integration, 98.9% coverage)
+### 📁 `tests/`: proof that it works (404 default tests + 32 integration, 99% coverage)
 
 | File | What it checks |
 |---|---|
@@ -249,6 +257,7 @@ Secrets (Docker Hub token, GitHub token, ngrok token, passwords) live only in th
 | [test_ci_scripts.py](../tests/test_ci_scripts.py) | The guard (against a real git repo), the tag bump, and the deploy check (against a fake server) |
 | [test_ci_config.py](../tests/test_ci_config.py) | Names agree across files (credential ids, image name, the bumped values file vs the one Argo CD reads, kind node name), no secrets in JCasC, Jenkins and the tunnel locked down, no duplicate YAML keys |
 | [test_kibana_dashboard.py](../tests/test_kibana_dashboard.py) | Every field the dashboard charts is one the API really logs; the committed dashboard file is up to date |
+| [test_grafana_dashboard.py](../tests/test_grafana_dashboard.py) | Every metric the Grafana dashboard queries exists; its SLO lines match the canary thresholds |
 | [conftest.py](../tests/conftest.py) | Shared fixtures and the Hypothesis profiles |
 
 ### 📁 `docs/`
@@ -300,12 +309,23 @@ about 7 minutes:
 | Invalid SQL | 15.7% | **0%** |
 
 A deliberately broken adapter (60% wrong labels) was **rejected by the quality gate**. It's kept for
-the Phase 3 rollback demo. Note: the adapter files aren't on this laptop's disk right now (see §8).
+the Phase 3 rollback demo. In Phase 3 the canary stopped it automatically (below).
 
 **Delivery pipeline (Dec 4).** A UI change went from `git push` to the browser in **2 min 37 s**:
 358 tests passed, Trivy found 0 critical vulnerabilities, the image went to Docker Hub, the bot
 committed the new tag, Argo CD rolled it out, and Jenkins verified it. Kibana and Prometheus show
 every request with its version.
+
+**Canary releases (Dec 8).** Every release now goes through Argo Rollouts:
+
+| What was released | Golden check | Result |
+|---|---|---|
+| A broken release (half the requests fail) | 57% model errors | **stopped in 42 s**, users never saw it |
+| The deliberately bad model | 0.533 < 0.6 | **stopped in 63 s** |
+| The fine-tuned model | 0.967, latency fine | promoted in 4.5 min; it's what users get now |
+
+The demos also caught real bugs in the canary itself: the golden check was grading the old pods, cold
+model slots made latency look bad, and the first latency limit was too strict. All are fixed and tested.
 
 ---
 
@@ -327,21 +347,24 @@ every request with its version.
 | **ngrok** | A tunnel that gives the laptop a public HTTPS address, so GitHub can reach Jenkins |
 | **Filebeat** | Reads the containers' log files in the cluster and sends them to Elasticsearch |
 | **Trivy** | Scans the Docker image for known security vulnerabilities |
+| **Argo Rollouts** | Runs the canary: moves traffic step by step and rolls back if a check fails |
+| **Golden questions** | 30 fixed test questions with known answers, asked to every new version before it gets more traffic |
+| **SLO** | Service-level objective: a promise like "≤ 5% errors, 95% of answers within 5 s" |
+| **HPA** | Horizontal Pod Autoscaler: adds pods when CPU is busy, removes them when it's quiet |
 
 ---
 
 ## 8. What to do next
 
-**Open items from Phase 2 (need you):**
-1. **Webhook:** Chandrahas adds it in GitHub (URL and secret in [infra/README.md](../infra/README.md)).
-   Then a push starts Jenkins by itself. Until then, start builds from the Jenkins UI.
-2. **Adapter files:** the trained adapters from Nov 29 aren't on this laptop, and neither is the NVIDIA
-   driver. Copy `train/outputs/` and `adapters/` back from where they were trained, or install the
-   driver and retrain (~7 min each). The rollback demo in Phase 3 needs the degraded adapter.
+**Phase 3 status:** built and tested locally, **not pushed yet** (your review first). When you push:
+1. Jenkins builds the new image, and the bot bumps the tag.
+2. Turn Argo CD's auto-sync back on (it was paused for local testing):
+   `kubectl -n argocd patch application loopserve --type merge -p '{"spec":{"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}'`
+3. Argo CD then releases the new image through the canary, and Jenkins' Verify stage passes once it's promoted.
 
-**Then:**
-- **Phase 3 (was due Dec 2):** Argo Rollouts canary with automatic rollback (bad release and bad model),
-  a Grafana dashboard, HPA, Spider/BIRD benchmarks.
-- **Phase 4 (Dec 6):** Vault for the secrets now in `.env`, modular Ansible roles that run the
-  `infra/README.md` steps, MinIO + MLflow, and training as a Jenkins pipeline.
-- **Phase 5:** Report, screenshots, demo rehearsal.
+**Not done in Phase 3:** the Spider/BIRD benchmark harness (large downloads, hours of CPU time).
+
+**Phase 4 (was due Dec 6):** Vault for the secrets now in `.env`, modular Ansible roles that run the
+`infra/README.md` steps, MinIO (or similar) + MLflow, and training as a Jenkins pipeline.
+
+**Phase 5:** Report, screenshots, demo rehearsal.

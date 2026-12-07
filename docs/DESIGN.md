@@ -36,14 +36,14 @@ Every request is observable by version in Kibana and Grafana.
 
 | Rubric item | Marks | LoopServe component | Status |
 |---|---|---|---|
-| Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | ✅ pipeline (push → serving in ~2.5 min) / 🚧 webhook (needs the repo owner to add it) |
+| Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | ✅ (webhook live since Dec 6; push → promoted through the canary in ~6 min) |
 | Change visible after refresh | ↑ | Release note in the UI and the `/api/version` header (`app_version`, `revision`) | ✅ |
 | Logs in ELK + Kibana dashboard | ↑ | JSON logs → Filebeat → Elasticsearch → Kibana dashboard | ✅ |
 | Docker Compose | ↑ | Local stack (`docker-compose.yml`) and host infra stacks (Jenkins, ELK; MLflow/MinIO later) | ✅ / 📋 (MLflow/MinIO) |
 | Ansible | ↑ / 3 | Roles that provision the whole platform | 📋 |
-| Kubernetes | ↑ | kind cluster, Helm chart, Argo CD (Argo Rollouts in Phase 3) | ✅ / 📋 (Rollouts) |
-| Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | 📋 |
-| Innovation | 2 | ML-aware canary (golden-question analysis), signed model artifacts, version-labelled telemetry, verifiable-reward self-training | 📋 |
+| Kubernetes | ↑ | kind cluster, Helm chart, Argo CD, Argo Rollouts canary | ✅ |
+| Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | ✅ HPA / 📋 Vault, roles |
+| Innovation | 2 | ML-aware canary (golden-question analysis that proves it graded the canary), version-labelled telemetry, verifiable-reward self-training; signed model artifacts later | ✅ / 📋 (signing) |
 | Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (training, adapters trained: 0.629 → 0.971) / 📋 (benchmarks, MLflow server, registry) |
 
 ---
@@ -65,7 +65,7 @@ and every component below has a memory budget (§7.15).
 | D6 | **Rejection sampling (expert iteration) + LoRA SFT** | RLHF/PPO/GRPO | The reward (result match) is verifiable and cheap. SFT on verified samples is stable and fits in 8 GB. |
 | D7 | **Containerised Jenkins with JCasC** on port **8085** (8080 is used by another project's Jenkins on the laptop) | Jenkins installed via apt | Reproducible from the repo, provisioned by Ansible, uses the host Docker through the socket. |
 | D8 | **kind** (single node) + **Traefik** ingress, published on `127.0.0.1:8088/8443` (host 80/443 are taken) | minikube, k3s; ingress-nginx | Declarative cluster config, port mappings, easy to recreate. ingress-nginx was the original plan, but it was retired and archived in March 2026 (no security fixes). Traefik serves plain Ingress objects. |
-| D9 | **Argo Rollouts canary with Traefik traffic splitting** (Phase 3) | Plain Deployment, Flagger | Weight-based canary with AnalysisTemplates (Prometheus + Job), first-class abort/rollback. Argo Rollouts supports Traefik natively. Phase 2 ships a rolling-update Deployment. |
+| D9 | **Argo Rollouts canary with Traefik traffic splitting** (Phase 3) | Plain Deployment, Flagger | Weight-based canary with AnalysisTemplates (Prometheus + Job), first-class abort/rollback. Argo Rollouts supports Traefik natively. Built in Phase 3 ✅. |
 | D10 | **ELK on the host via Docker Compose**; Filebeat as a DaemonSet in kind | ELK inside k8s | Satisfies the Docker Compose requirement and keeps the ~2.5 GB Elasticsearch/Kibana outside the cluster's budget. |
 | D11 | **Ansible on the Ubuntu host** (`connection: local`, collections `community.docker` + `kubernetes.core`) | Shell scripts | Idempotent, modular roles, as the rubric asks. The control node and the target are the same laptop. |
 | D12 | **Everything on one Ubuntu laptop**, including training on its GPU | Remote GPU cluster, Windows + WSL2 | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
@@ -124,13 +124,15 @@ flowchart LR
 
 | Component | Runs in | Exposed at | Status |
 |---|---|---|---|
-| LoopServe API + llama-server | Docker Compose (dev) / kind Deployment (prod-like; Rollout in Phase 3) | `localhost:8000` / http://loopserve.localhost:8088 | ✅ / ✅ |
+| LoopServe API + llama-server | Docker Compose (dev) / kind Rollout (prod-like) | `localhost:8000` / http://loopserve.localhost:8088 (+ `stable.` / `canary.` hosts) | ✅ / ✅ |
 | Jenkins (+ ngrok tunnel) | Host Docker Compose (`infra/jenkins`) | http://localhost:8085; public `https://<ngrok domain>/github-webhook/` (only that path) | ✅ |
 | Elasticsearch + Kibana | Host Docker Compose (`infra/elk`) | `localhost:9200`, http://localhost:5601 | ✅ |
 | Argo CD | kind | http://argocd.localhost:8088 | ✅ |
 | Prometheus, Grafana | kind | http://prometheus.localhost:8088, http://grafana.localhost:8088 | ✅ |
 | Traefik, Filebeat | kind | ports 80/443 of the node → 127.0.0.1:8088/8443 | ✅ |
-| Argo Rollouts, Vault, metrics-server | kind | ingress hosts | 📋 |
+| Argo Rollouts (+ dashboard), metrics-server | kind | http://rollouts.localhost:8088 | ✅ |
+| Adapter file server | Host Docker Compose (`infra/artifacts`) | `http://loopserve-artifacts` on the kind network | ✅ (MinIO later) |
+| Vault | kind | ingress host | 📋 |
 | MinIO + MLflow | Host Docker Compose | `localhost:9001` (console), `localhost:5000` | 📋 |
 | Training | `docker run --gpus all loopserve-train:gpu` | — | ✅ |
 
@@ -195,11 +197,12 @@ sequenceDiagram
   J->>CD: wait for Healthy/Synced, smoke-test /api/version == <sha>
 ```
 
-**Built in Phase 2 ✅.** Everything above except the canary. Argo CD applies a Deployment that does a
-rolling update (`maxUnavailable: 0`, so the old pod serves until the new one is ready). Jenkins'
-Verify stage polls `/api/version` through the ingress until `app_version` is the new
-`<version>-<sha>`, then sends one smoke query. Measured on the laptop: push to new version serving in
-about 2.5 minutes (tests ~20 s, scan ~10 s, push ~10 s, Argo CD poll + rollout ~2 min).
+**Built ✅** (Phase 2 pipeline, Phase 3 canary). Jenkins' Verify stage polls
+`stable.loopserve.localhost` until `app_version` is the new `<version>-<sha>`, which happens only
+after the last analysis step promotes the canary, then sends one smoke query. Measured on the
+laptop: push to tests-scanned-pushed in ~1.5 min, then the canary takes 4.5–5 min to promote
+(20% + golden Job ~1 min, 60 s pause, SLO analysis 2 min). A failing canary aborts in under
+1.5 min and stable never changes.
 
 ### 3.4 Model update flow (MLOps loop)
 
@@ -243,7 +246,7 @@ scripts/              deterministic DB + dataset generation                     
                       + pipeline helpers: ci_guard, bump_image_tag, verify_deploy,
                         kibana_dashboard (dashboard as code)                        ✅
 data/                 university.db, splits/*.jsonl, manifest.json (hashes)         ✅
-tests/                pytest suite (358 default + 32 integration)                   ✅
+tests/                pytest suite (404 default + 32 integration)                   ✅
 benchmarks/           Spider dev + BIRD mini-dev: data/ gitignored, results/ committed  📋
 train/                rejection sampling + LoRA pipeline, training image            ✅
 Dockerfile            base → test → runtime (multi-stage)                           ✅
@@ -251,12 +254,12 @@ docker-compose*.yml   local stack: api + llama-server (+ adapter overlay)       
 Jenkinsfile           CI/CD pipeline                                                ✅
 Jenkinsfile.train     training → gate → publish pipeline                            📋
 deploy/               GitOps source of truth, the ONLY path Argo CD watches         ✅
-  charts/loopserve/   Helm chart: Deployment, Service, Ingress, PVC, ServiceMonitor  ✅
-                      (Rollout, AnalysisTemplates, HPA in Phase 3)                  📋
+  charts/loopserve/   Helm chart: Rollout (canary), Services, Traefik routing,     ✅
+                      AnalysisTemplates, HPA, loadgen, PVC, ServiceMonitor, Grafana dashboard
   env/local/values.yaml   image tag + adapter version (bumped by loopserve-bot)     ✅
   argocd/             Argo CD Application                                           ✅
-infra/                kind config, platform Helm values, Jenkins + ELK Compose stacks ✅
-  kind/  platform/  jenkins/  elk/       (mlops/ in Phase 4)                         📋
+infra/                kind config, platform Helm values, Jenkins + ELK + artifact stacks ✅
+  kind/  platform/  jenkins/  elk/  artifacts/   (mlops/ in Phase 4)                 📋
 ansible/              playbooks + roles that provision the platform                📋
 docs/                 this document, runbooks, screenshots                          ✅
 ```
@@ -479,31 +482,25 @@ It exits with code 1 if a threshold fails. The same CLI is used in four places:
 
 ### 6.2 Kubernetes objects (Helm chart `deploy/charts/loopserve`)
 
-**Built in Phase 2 ✅** (render-tested in `tests/test_chart.py`):
+**Built ✅** (Phase 2, converted to a canary in Phase 3; render-tested in `tests/test_chart.py`):
 
 | Object | Spec highlights |
 |---|---|
-| `Deployment loopserve` | Rolling update with `maxSurge 1`, `maxUnavailable 0`. Init container `fetch-model` downloads the base GGUF into a PVC once and checks its sha256 on every start. Containers: `api` (non-root uid 10001, read-only root filesystem, all capabilities dropped; `REVISION` ← label `pod-template-hash` and `POD_NAME` via the downward API; probes `/healthz`, `/readyz`) and `llm` (llama-server `b12627`, `--lora` only when `adapter.version` isn't `base`; startup probe allows 5 min) |
-| `PersistentVolumeClaim loopserve-models` | 2 Gi, kind's local-path class. Kept on uninstall (`helm.sh/resource-policy: keep`), so a re-sync doesn't download 530 MB again |
-| `Service loopserve` | `http` 8000 (API) and `llm-metrics` 8080 (llama-server metrics only) |
-| `Ingress loopserve` | Traefik, host `loopserve.localhost` |
-| `ServiceMonitor loopserve` | Rendered only when the Prometheus CRDs exist; scrapes both ports every 15 s |
+| `Rollout loopserve` | Canary with `trafficRouting.traefik` (weighted TraefikService). Steps: `setWeight 20 → analysis golden → setWeight 50 → pause 60s → analysis slo → 100`. No `replicas` field while the HPA is on (Argo CD would otherwise reset the HPA's choice) |
+| Pod: init `fetch-model` | Downloads the base GGUF from Hugging Face and, if `adapter.version` isn't `base`, `adapters/<v>/adapter.gguf` from the artifact server into the PVC; checks every file's sha256 on every start. A non-base adapter without a 64-hex `adapter.sha256` doesn't render |
+| Pod: `api` container | Release image; `REVISION` ← label `rollouts-pod-template-hash` and `POD_NAME` via the downward API; `LLM_SLOTS` = llama-server `-np`. Non-root uid 10001, read-only root filesystem, all capabilities dropped. `/readyz` stays 503 until every llama-server slot is warm |
+| Pod: `llm` sidecar | `llama-server -m /models/base.gguf [--lora /models/adapters/<v>/adapter.gguf] --metrics -c 4096 -np 2 -t 4`; startup probe allows 5 min |
+| `Service loopserve-stable` / `-canary` / `loopserve` | Rollouts adds the ReplicaSet hash to the stable and canary selectors. `loopserve` selects every pod and is the only one the ServiceMonitor scrapes (label `loopserve/service: metrics`) |
+| `TraefikService loopserve` + `IngressRoute loopserve` | `loopserve.localhost` → weighted stable/canary (Rollouts sets the weights); `stable.loopserve.localhost` and `canary.loopserve.localhost` → one side directly |
+| `AnalysisTemplate loopserve-golden` | Job with the release image: `loopserve.evaluation --split golden --target api --url http://loopserve-canary:8000 --min-accuracy 0.6 --max-invalid-rate 0.2 --max-model-error-rate 0 --expect-revision {{args.revision}} --wait-for-revision 240`; `backoffLimit: 0` |
+| `AnalysisTemplate loopserve-slo` | Prometheus, 4 × 30 s, `failureLimit 1`: model_error ratio ≤ 0.05 and `histogram_quantile(0.95, …)` < 5 s, both on `revision="{{args.revision}}"`; no traffic counts as passing |
+| `HorizontalPodAutoscaler loopserve` | `scaleTargetRef: Rollout/loopserve`, CPU 70% of requests, min 1, max 3 |
+| `PersistentVolumeClaim loopserve-models` | 2 Gi, kept on uninstall; shared by every pod on the single node (base model + adapters) |
+| `ServiceMonitor loopserve` | Rendered only when the Prometheus CRDs exist; scrapes `http` and `llm-metrics` every 15 s |
+| `ConfigMap loopserve-grafana-dashboard` | Label `grafana_dashboard: "1"`; JSON generated by `scripts/grafana_dashboard.py` |
+| `Deployment loopserve-loadgen` (off by default) | curl loop through Traefik with the weighted host, so the canary gets its share and the HPA has load |
 
-**Planned for Phase 3 📋:**
-
-| Object | Spec highlights |
-|---|---|
-| `Rollout loopserve` | Replaces the Deployment. Canary strategy; `trafficRouting.traefik` (weighted TraefikService); `canaryService` / `stableService`; steps `setWeight 20 → analysis → setWeight 50 → pause 2m → analysis → 100`; background analysis on SLOs; chart value `revisionLabel: rollouts-pod-template-hash` |
-| Pod: init `fetch-models` | Downloads the base GGUF and `adapters/<v>/adapter.gguf` from MinIO into an `emptyDir`; verifies sha256 and `cosign verify-blob`. MinIO creds come from the Vault Agent Injector |
-| Pod: `api` container | Image `loopserve-api:<sha>`. Env from values plus the downward API (`POD_NAME`, `REVISION` ← label `rollouts-pod-template-hash`). Probes on `/healthz` and `/readyz` |
-| Pod: `llm` sidecar | `llama-server -m /models/base.gguf [--lora /models/adapter.gguf] --metrics -c 4096 -np 2 -t 2`. Probe on `/health` |
-| `Service loopserve-stable` / `loopserve-canary` | Port 8000. Selectors managed by Rollouts |
-| Canary routing | Rollouts sets the weights on a TraefikService that splits traffic between the stable and canary Services |
-| `AnalysisTemplate golden-accuracy` | Job running `python -m loopserve.evaluation --split golden --target api --url http://loopserve-canary:8000 --min-accuracy … --max-invalid-rate …` |
-| `AnalysisTemplate slo` | Prometheus: error ratio `sum(rate(loopserve_requests_total{status="model_error",revision="{{args.revision}}"}[2m])) / sum(rate(loopserve_requests_total{revision="{{args.revision}}"}[2m])) < 0.05`; p95 `histogram_quantile(0.95, …) < 3s` |
-| `HorizontalPodAutoscaler` | `scaleTargetRef: Rollout/loopserve`, CPU 70%, min 1, max 3 |
-| `ServiceMonitor` | Scrapes `api:8000/metrics` and `llm:8080/metrics` |
-| `Deployment loadgen` (optional) | Steady trickle of golden questions, so SLO analysis and HPA have traffic during demos |
+Still planned 📋: MinIO + Cosign for model artifacts and Vault-injected credentials (Phase 4).
 
 ### 6.3 Jenkins pipelines
 
@@ -602,7 +599,7 @@ Close them before demos.
 | 1 | Baseline evaluation; training pipeline; GPU smoke run on the laptop; adapter served by llama.cpp | Nov 23 | ✅ |
 | 1.5 | Move to Ubuntu: environment setup (Docker Engine, venv; NVIDIA driver + Container Toolkit pending). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 25 | ✅ (GPU driver 📋) |
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | ✅ Dec 4 (webhook registration 🚧: the repo owner adds it) |
-| 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | 📋 |
+| 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | ✅ Dec 8 except the benchmark harness (📋); committed locally, not yet pushed |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 (adapters trained and gated in-domain on Nov 29 ✅) |
 | 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
 
@@ -690,7 +687,34 @@ Problems found while bringing the pipeline up (all fixed, each with a test where
 - A duplicate `server:` key in a Helm values file silently dropped settings. A test now rejects
   duplicate keys in every config file.
 
-**External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are planned for Phase 3.
+**Canary releases (Phase 3, 2026-12-08, kind on the laptop, applied with `helm template | kubectl apply`
+while Argo CD auto-sync was paused for local testing).** Images `p3-a` … `p3-d` were built locally and
+loaded into kind; each release ran the full canary.
+
+| Release | Golden Job (answered by the canary only) | SLO step | Outcome |
+|---|---|---|---|
+| Good code release (base model) | 0.667, 0 model errors, 30/30 from the canary revision | p95 1.9–2.4 s, 0 errors | promoted in 4 min 53 s |
+| Faulty release (`faultErrorRate 0.5`) | 0.300, model errors 0.567 → failed | not reached | **aborted in 42 s**; users stayed on stable |
+| Degraded adapter `a20261128-2051-degraded` | 0.533 < 0.6 → failed | not reached | **aborted in 63 s** |
+| Adapter `a20261128-2043` | 0.967 | p95 2.4–3.0 s, 0 errors | promoted in 4 min 28 s; now production |
+
+The golden scores match the ones measured when the adapters were trained (0.667 / 0.533 / 0.967), so
+the gate measures the model as actually served. With load generator traffic the HPA went 1 → 3
+replicas. After the final promotion, 109 requests had p50 1.06 s and p95 2.79 s.
+
+Problems the demos found (all fixed, each with a regression test):
+- **The golden Job graded the stable pods.** Rollouts points the canary Service at new pods only once
+  they're ready, and the Job started before that, so a release failing half its requests passed with
+  0 model errors. The evaluation now waits for the canary revision and fails on any answer from another.
+- **Cold llama-server slots.** The first request on each of llama-server's 2 slots took 5–8 s and
+  dominated p95. The API now warms every slot in parallel before `/readyz` passes.
+- **The SLO was set too tight.** p95 < 3 s came from one idle pod. Under canary + loadgen traffic, good
+  releases measured 2.7–3.5 s, and during the golden Job's burst up to 6.4 s. The SLO is now p95 < 5 s
+  and runs at the 50% step on weighted traffic; llama-server threads went from 2 to 4.
+- **The load generator never started.** The curl image's user is named (`curl_user`), so `runAsNonRoot`
+  couldn't be verified; uid 100 is now explicit.
+
+**External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are still planned (the harness wasn't built in Phase 3).
 The results table will live here and in the README, filled from the committed `benchmarks/results/` files:
 
 | Model | LoopServe test EX | Spider dev (LoopServe EX) | BIRD mini-dev (LoopServe EX) |
@@ -717,9 +741,9 @@ Every phase ships with tests at the right level, and any regression fails the bu
 | Contract | OpenAPI schema snapshot (`UPDATE_SNAPSHOTS=1` to refresh); response shape and version headers for each status | pytest | Every commit | ✅ |
 | Integration | Compose stack with the real llama-server: `/readyz` is green, the golden split clears a floor (0.55; p95 < 3 s; no model errors), version headers are correct (`EXPECTED_APP_VERSION`), red-team questions against the real model | pytest `-m integration` (~25 s) | Locally ✅; Jenkins, after the image build 📋 | ✅ |
 | Model quality | Execution accuracy on test (offline gate), golden (canary), and Spider dev + BIRD mini-dev (no regression) | `loopserve.evaluation` | Training pipeline / rollout | ✅ in-domain, 📋 benchmarks |
-| Deployment | Helm render tests (image tag source, probes, downward-API `REVISION`, security context, LoRA flag, llama.cpp build and model checksum consistent with Compose and training; canary steps later); post-deploy check that `/api/version` reports the new version + smoke query; Rollout analysis | `helm template` + pytest (`tests/test_chart.py`, helm in the Docker test stage), Jenkins Verify stage, Argo Rollouts | Every commit / every deploy | ✅ render + verify, 📋 Rollout analysis |
+| Deployment | Helm render tests (image tag source, canary steps and thresholds, golden Job targets the canary revision, Traefik routing, adapter checksum required, HPA owns replicas, security contexts, llama.cpp build and model checksum consistent with Compose and training); post-deploy check on the stable host + smoke query; Rollout analysis on every release | `helm template` + pytest (`tests/test_chart.py`), Jenkins Verify stage, Argo Rollouts | Every commit / every deploy | ✅ |
 | Pipeline logic and config | Guard rules against a real git repo, tag bump, deploy check against a fake server (`tests/test_ci_scripts.py`); cross-file consistency of credential ids, image name, bumped values file vs the one Argo CD reads, kind node name, ngrok policy, pinned plugins (`tests/test_ci_config.py`); Kibana dashboard fields vs a real log line (`tests/test_kibana_dashboard.py`) | pytest | Every commit | ✅ |
-| Rollback drills (end to end) | A fault-injected release and the degraded adapter must both abort automatically within a time limit | Scripted e2e test against kind | On demand, before demos | 📋 |
+| Rollback drills (end to end) | A fault-injected release and the degraded adapter must both abort automatically within a time limit | Run by hand against kind (§8: 42 s and 63 s); scripted e2e test 📋 | On demand, before demos | ✅ manual / 📋 scripted |
 | Performance | p95 latency meets the SLO with N concurrent users; HPA adds replicas under load | Locust (or k6) | On demand | 📋 |
 
 ### 9.2 Conventions
@@ -746,7 +770,7 @@ Every phase ships with tests at the right level, and any regression fails the bu
 
 ---
 
-## 10. Demo script (target)
+## 10. Demo script
 
 1. **Code change:** edit the release note in `loopserve/static/index.html` and push. Then:
    - The Jenkins run goes green.
@@ -755,12 +779,14 @@ Every phase ships with tests at the right level, and any regression fails the bu
    - Argo CD syncs and the canary progresses.
    - A browser refresh shows the new note and revision.
 2. **Logs:** Kibana dashboard filtered by the new `revision`; follow one `request_id`.
-3. **Bad release:** push with `FAULT_ERROR_RATE=0.5`. The SLO analysis fails, the rollout
-   aborts, and traffic returns to stable automatically.
-4. **Bad model:** deploy the `--degrade` adapter. The golden-question Job fails and the rollout aborts.
-5. **Good model:** deploy the trained adapter. Golden accuracy holds and the rollout promotes.
-   MLflow shows the lineage.
-6. **Scale:** start loadgen and watch the HPA add replicas in Grafana.
+3. **Bad release:** commit `app.faultErrorRate: "0.5"` in `deploy/env/local/values.yaml`. The golden
+   Job sees ~50% model errors, the rollout aborts in under a minute, and users stay on stable. ✅
+4. **Bad model:** deploy the degraded adapter (version + sha256). The golden Job scores it 0.533 < 0.6
+   and the rollout aborts. ✅
+5. **Good model:** deploy adapter `a20261128-2043`. Golden 0.967, SLOs pass, the rollout promotes. ✅
+   (MLflow lineage: Phase 4.)
+6. **Scale:** enable loadgen and watch the HPA go to 3 replicas in Grafana ("LoopServe" dashboard). ✅
+   Compare versions side by side at `stable.` / `canary.loopserve.localhost` during a canary.
 7. **Secrets and provisioning:** the Vault UI shows secrets consumed by Jenkins and pods;
    `ansible-playbook site.yml --tags elk` rebuilds a layer.
 
@@ -775,7 +801,9 @@ Every phase ships with tests at the right level, and any regression fails the bu
 | Public tunnel exposes Jenkins | ngrok traffic policy forwards only `POST /github-webhook/`; deliveries must carry a valid HMAC signature |
 | Upstream component retired | ingress-nginx was archived in March 2026; replaced by Traefik before anything depended on it |
 | Port clashes with other projects on the laptop | Jenkins on 8085, ingress on 8088/8443, all bound to 127.0.0.1 |
-| Canary analysis flaps on low traffic | loadgen during demos; the golden Job sends its own traffic directly to the canary Service |
+| Canary analysis flaps on low traffic | No traffic counts as passing; the golden Job sends its own traffic and must be answered by the canary revision; SLOs are judged at 50% on weighted traffic, with loadgen during demos |
+| Cold model skews latency | The API warms every llama-server slot before `/readyz` passes |
+| CPU contention on one node during scale-up | Seen: two 10–14 s requests while new pods warmed up. HPA max 3, SLO failureLimit 1; a multi-node cluster would remove it |
 | Fine-tuned adapter doesn't beat the base | Offline gate blocks it; the canary blocks what slips through; base remains champion |
 | Benchmark contamination (Spider/BIRD may be in Qwen's pre-training data) | Compare base vs fine-tuned on identical data; state the caveat next to every number |
 | Benchmark gate flaps from noise | Paired comparison on the same examples, greedy decoding, 2-point tolerance |

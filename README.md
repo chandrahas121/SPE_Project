@@ -24,9 +24,10 @@ Kibana and Grafana show each request labelled with the version that served it.
 | Training pipeline (rejection sampling + LoRA → gate → GGUF), laptop GPU; real + degraded adapters trained | ✅ done |
 | CI/CD: Jenkins (JCasC) → Docker Hub → GitOps commit → Argo CD → kind; push to serving in ~2.5 min | ✅ done (Phase 2) |
 | Observability: Prometheus/Grafana, ELK with Filebeat and a Kibana dashboard | ✅ done (Phase 2) |
-| GitHub webhook via ngrok (only the webhook path is public, signed deliveries) | ✅ ready; the repo owner adds it in GitHub |
-| Tests: 358 unit/fuzz/security/contract/chart/pipeline + 32 integration, 98.9% coverage, 95% floor in the image build | ✅ done |
-| Canary + analysis, HPA, Vault, Ansible, MLflow/MinIO | 📋 planned |
+| GitHub webhook via ngrok (only the webhook path is public, signed deliveries) | ✅ live |
+| Canary releases (Argo Rollouts): golden-question gate + Prometheus SLOs, automatic rollback; HPA; Grafana dashboard | ✅ done (Phase 3) |
+| Tests: 404 unit/fuzz/security/contract/chart/pipeline/dashboard + 32 integration, 99% coverage, 95% floor in the image build | ✅ done |
+| Vault, Ansible, MLflow/MinIO, signed model artifacts | 📋 planned (Phase 4) |
 | External benchmarks: Spider dev, BIRD mini-dev (evaluation only; results committed in `benchmarks/results/`) | 📋 planned |
 
 Results on the held-out test set (n=70), measured through the API as served (llama.cpp on CPU):
@@ -61,7 +62,8 @@ Grafana, plus Jenkins and ELK in Docker Compose. Setup steps, URLs and logins ar
 
 | What | Where |
 |---|---|
-| The app, as deployed by Argo CD | http://loopserve.localhost:8088 |
+| The app, as deployed by Argo CD | http://loopserve.localhost:8088 (`stable.` / `canary.` prefixes reach one version) |
+| Argo Rollouts (canary progress) | http://rollouts.localhost:8088 |
 | Jenkins | http://localhost:8085 |
 | Argo CD | http://argocd.localhost:8088 |
 | Grafana / Prometheus | http://grafana.localhost:8088 / http://prometheus.localhost:8088 |
@@ -69,6 +71,10 @@ Grafana, plus Jenkins and ELK in Docker Compose. Setup steps, URLs and logins ar
 
 To see a change go through the pipeline, edit the release note in
 `loopserve/static/index.html`, push, and refresh the app page when the Jenkins run is green.
+Every release goes through a canary: 20% of traffic, a golden-question check on the new version as
+served, then 50% and an SLO check, then 100%. A failed check rolls back automatically (a broken release
+was stopped in 42 s, a bad model in 63 s). The fine-tuned adapter now serves production through the
+same path.
 
 ## Development
 
