@@ -14,6 +14,11 @@ settings.register_profile("ci", max_examples=150, derandomize=True, print_blob=T
 settings.register_profile("thorough", max_examples=3000)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
+# The model warm-up sends one question to the model when an app is created. Tests that count the
+# model's calls (e.g. "this question never reaches the model") would see it, so it's off unless a
+# test asks for it (Settings(warmup=True); see the warm-up tests in test_api.py).
+os.environ.setdefault("WARMUP", "false")
+
 DATA_DIR = DEFAULT_DB_PATH.parent
 
 

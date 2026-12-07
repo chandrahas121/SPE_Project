@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
+from loopserve import api as api_module
+from loopserve import metrics as m
 from loopserve.api import create_app
 from loopserve.config import Settings
 from loopserve.llm import FakeLLMClient, LLMError
@@ -138,3 +143,92 @@ def test_degenerate_nested_model_output_returns_invalid_sql_not_500():
     r = ask(client, q)
     assert r.status_code == 200
     assert r.json()["status"] == "invalid_sql"
+
+
+# ---- model warm-up before ready ------------------------------------------------------------------
+
+
+class SlowStartLLM(FakeLLMClient):
+    """Not ready for the first `not_ready` checks, then fails `failures` warm-up calls, then works."""
+
+    def __init__(self, not_ready=0, failures=0):
+        super().__init__()
+        self.not_ready, self.failures = not_ready, failures
+        self.release = threading.Event()  # generate() blocks until the test releases it
+
+    def ready(self):
+        if self.not_ready:
+            self.not_ready -= 1
+            return False
+        return True
+
+    def generate(self, question):
+        self.release.wait(5)
+        if self.failures:
+            self.failures -= 1
+            raise LLMError("cold start")
+        return super().generate(question)
+
+
+def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_not_ready_until_the_model_has_answered_once():
+    llm = SlowStartLLM()
+    client = make_client(llm=llm, warmup=True, llm_slots=2)
+    r = client.get("/readyz")
+    assert r.status_code == 503
+    assert r.json()["checks"] == {"database": True, "model": True, "warm": False}
+    llm.release.set()
+    assert wait_for(lambda: client.get("/readyz").status_code == 200)
+    assert client.get("/readyz").json()["checks"]["warm"] is True
+    assert llm.calls == [api_module.WARMUP_QUESTION] * 2  # one per llama-server slot
+
+
+def test_warm_up_waits_for_the_model_and_retries_failures():
+    llm = SlowStartLLM(not_ready=3, failures=2)
+    llm.release.set()
+    done = threading.Event()
+    sleeps = []
+    api_module.warm_up(llm, done, sleep=sleeps.append)
+    assert done.is_set()
+    assert len(sleeps) == 3 + 2  # one wait per not-ready check and per failed attempt
+    assert llm.calls == [api_module.WARMUP_QUESTION]
+
+
+def test_warm_up_is_not_counted_as_user_traffic():
+    llm = SlowStartLLM()
+    llm.release.set()
+    before = requests_counted()
+    client = make_client(llm=llm, warmup=True)
+    assert wait_for(lambda: client.get("/readyz").status_code == 200)
+    assert requests_counted() == before
+
+
+def test_warm_up_disabled_means_ready_immediately():
+    client = make_client(warmup=False)
+    assert client.get("/readyz").json() == {"ready": True, "checks": {"database": True, "model": True, "warm": True}}
+
+
+def requests_counted() -> float:
+    return sum(s.value for metric in m.REQUESTS.collect() for s in metric.samples if s.name.endswith("_total"))
+
+
+def test_warm_up_reaches_every_slot_at_the_same_time():
+    """Each llama-server slot has its own prompt cache; one question warmed only one of the two."""
+    barrier = threading.Barrier(2, timeout=5)
+
+    class TwoSlots(FakeLLMClient):
+        def generate(self, question):
+            barrier.wait()  # only passes if both warm-up questions are in flight together
+            return super().generate(question)
+
+    llm, done = TwoSlots(), threading.Event()
+    api_module.warm_up(llm, done, slots=2, sleep=lambda s: None)
+    assert done.is_set() and llm.calls == [api_module.WARMUP_QUESTION] * 2

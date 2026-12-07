@@ -41,7 +41,7 @@ def api() -> httpx.Client:
 def test_ready_with_real_model(api):
     r = api.get("/readyz")
     assert r.status_code == 200, r.text
-    assert r.json() == {"ready": True, "checks": {"database": True, "model": True}}
+    assert r.json() == {"ready": True, "checks": {"database": True, "model": True, "warm": True}}
 
 
 def test_llama_server_health_and_metrics():

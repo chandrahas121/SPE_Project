@@ -43,6 +43,11 @@ class Settings:
     llm_timeout_s: float = field(default_factory=lambda: _env_float("LLM_TIMEOUT_S", 60.0))
     max_new_tokens: int = field(default_factory=lambda: _env_int("MAX_NEW_TOKENS", 200))
     self_repair: bool = field(default_factory=lambda: _env_bool("SELF_REPAIR", False))
+    # Send one question to the model before reporting ready, so the first real request (and a
+    # canary's latency SLO) doesn't pay llama-server's cold prompt processing.
+    warmup: bool = field(default_factory=lambda: _env_bool("WARMUP", True))
+    # llama-server's parallel slots (its -np flag); each has its own prompt cache to warm.
+    llm_slots: int = field(default_factory=lambda: _env_int("LLM_SLOTS", 2))
 
     # Version identity (injected by Helm / Jenkins / downward API)
     app_version: str = field(default_factory=lambda: _env("APP_VERSION", "dev"))

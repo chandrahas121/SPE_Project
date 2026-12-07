@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,36 @@ from loopserve.sql_guard import validate_sql
 
 STATIC_DIR = Path(__file__).parent / "static"
 log = logging.getLogger("loopserve.api")
+
+WARMUP_QUESTION = "How many students are there?"
+
+
+def warm_up(
+    llm: LLMClient, done: threading.Event, *, slots: int = 1, interval_s: float = 1.0, sleep=time.sleep
+) -> None:
+    """Warm every llama-server slot as soon as the model is up, then set ``done``.
+
+    A fresh llama-server processes the whole schema prompt on a slot's first request (5–8 s on CPU);
+    later requests on that slot reuse its prompt cache. Each of its ``slots`` parallel slots (``-np``)
+    has its own cache, so ``slots`` questions are sent at the same time to land one on each. With a
+    single warm-up question, the second slot's first real request took ~8 s. Until ``done`` is set,
+    /readyz reports not ready, so Kubernetes (and a canary rollout) sends no traffic to a cold model.
+    The warm-up bypasses /api/query, so it never shows up in request metrics or logs as user traffic.
+    """
+    while not done.is_set():
+        if llm.ready():
+            t0 = time.perf_counter()
+            try:
+                with ThreadPoolExecutor(max_workers=slots) as pool:
+                    list(pool.map(llm.generate, [WARMUP_QUESTION] * slots))
+            except LLMError as e:
+                log.warning("model warm-up failed, retrying", extra={"event": "warmup", "error": str(e)})
+            else:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                log.info("model warm-up done", extra={"event": "warmup", "warmup_ms": ms, "slots": slots})
+                done.set()
+                return
+        sleep(interval_s)
 
 
 class QueryRequest(BaseModel):
@@ -74,6 +106,18 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
     )
     labels = {k: settings.served_by()[k] for k in m.VERSION_LABELS}
     m.BUILD_INFO.labels(model_name=settings.model_name, schema_version=schema_version(), **labels).set(1)
+
+    warm = threading.Event()
+    if settings.warmup:
+        threading.Thread(
+            target=warm_up,
+            args=(llm, warm),
+            kwargs={"slots": settings.llm_slots},
+            name="model-warmup",
+            daemon=True,
+        ).start()
+    else:
+        warm.set()
 
     app = FastAPI(title="LoopServe", version=settings.app_version)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -125,7 +169,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -
 
     @app.get("/readyz")
     def readyz() -> JSONResponse:
-        checks = {"database": Path(settings.db_path).exists(), "model": llm.ready()}
+        checks = {"database": Path(settings.db_path).exists(), "model": llm.ready(), "warm": warm.is_set()}
         code = 200 if all(checks.values()) else 503
         return JSONResponse({"ready": code == 200, "checks": checks}, status_code=code)
 
