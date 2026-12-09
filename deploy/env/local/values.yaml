@@ -1,7 +1,7 @@
 # Local kind environment. Argo CD renders deploy/charts/loopserve with this file.
 # Jenkins (as loopserve-bot) rewrites image.tag after each successful build; don't edit it by hand.
 image:
-  tag: "9959a4e"
+  tag: "8ffb264"
 
 adapter:
   # Fine-tuned LoRA (served golden 0.967 vs base 0.667). sha256 from train/outputs/<version>/metadata.json;
