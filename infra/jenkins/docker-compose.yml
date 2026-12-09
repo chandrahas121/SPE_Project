@@ -4,7 +4,7 @@
 #   DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
 #     docker compose --env-file .env -f infra/jenkins/docker-compose.yml up -d --build
 #
-# UI: http://localhost:8085 (user admin, password JENKINS_ADMIN_PASSWORD in .env).
+# UI: http://localhost:8085 (user admin, password: JENKINS_ADMIN_PASSWORD in Vault, seeded from .env).
 # Public webhook URL: https://$NGROK_DOMAIN/github-webhook/ (or: docker logs loopserve-ngrok | grep url=).
 name: loopserve-jenkins
 
@@ -17,13 +17,16 @@ services:
     # The jenkins user (uid 1000) needs the host docker.sock's group to run builds.
     group_add:
       - "${DOCKER_GID:-995}"
+    # Jenkins' secrets (Docker Hub, GitHub bot, webhook secret, admin password) come from Vault at
+    # start: the JCasC Vault plugin logs in with this AppRole and resolves the ${...} references in
+    # casc.yaml from secret/loopserve/jenkins. The AppRole login is the only secret in this environment;
+    # the Ansible vault role creates it and writes it to .env. Vault must be unsealed before Jenkins starts.
     environment:
-      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?set it in .env}
-      DOCKERHUB_USERNAME: ${DOCKERHUB_USERNAME:?set it in .env}
-      DOCKERHUB_TOKEN: ${DOCKERHUB_TOKEN:?set it in .env}
-      GITHUB_BOT_USER: ${GITHUB_BOT_USER:?set it in .env}
-      GITHUB_BOT_TOKEN: ${GITHUB_BOT_TOKEN:?set it in .env}
-      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set it in .env}
+      CASC_VAULT_URL: http://loopserve-vault:8200
+      CASC_VAULT_APPROLE: ${VAULT_JENKINS_ROLE_ID:?run the Ansible vault role first}
+      CASC_VAULT_APPROLE_SECRET: ${VAULT_JENKINS_SECRET_ID:?run the Ansible vault role first}
+      CASC_VAULT_PATHS: secret/loopserve/jenkins
+      CASC_VAULT_ENGINE_VERSION: "2"
     ports:
       - "127.0.0.1:8085:8080"
     volumes:

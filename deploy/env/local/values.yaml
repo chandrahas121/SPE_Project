@@ -8,3 +8,7 @@ adapter:
   # the pod refuses to start if the downloaded file doesn't match.
   version: a20261128-2043
   sha256: 04871c2d45649975d5927efa862eb04b035359482c8acc3fbdd4fddeb76dc883
+
+# The pods get the artifact server's token from Vault (Agent Injector, Kubernetes auth).
+vault:
+  enabled: true

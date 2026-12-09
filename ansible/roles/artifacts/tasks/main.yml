@@ -1,6 +1,24 @@
 # Read-only file server for the trained adapters (infra/artifacts), on the kind Docker network.
+# Downloads need a bearer token that lives in Vault; the server gets it at start from here.
+- name: Read the root token Ansible administers Vault with
+  ansible.builtin.slurp:
+    src: "{{ repo_root }}/.vault/init.json"
+  register: vault_keys_raw
+  no_log: true
+
+- name: Read the artifact token from Vault
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8200/v1/secret/data/loopserve/artifacts
+    headers:
+      X-Vault-Token: "{{ (vault_keys_raw.content | b64decode | from_json).root_token }}"
+  register: artifacts_secret
+  no_log: true
+
 - name: Start the artifact server
   community.docker.docker_compose_v2:
     project_src: "{{ repo_root }}/infra/artifacts"
     state: present
     wait: true
+  environment:
+    ARTIFACTS_TOKEN: "{{ artifacts_secret.json.data.data.token }}"
+  no_log: true

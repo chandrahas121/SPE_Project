@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
 COPY --from=alpine/helm:3.22.1 /usr/bin/helm /usr/local/bin/helm
 COPY requirements-dev.txt .
 RUN pip install -r requirements-dev.txt
-COPY pyproject.toml docker-compose.yml docker-compose.adapter.yml Jenkinsfile Dockerfile ./
+COPY pyproject.toml docker-compose.yml docker-compose.adapter.yml Jenkinsfile Dockerfile .gitignore .dockerignore ./
 COPY loopserve/ loopserve/
 COPY scripts/ scripts/
 COPY train/ train/

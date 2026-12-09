@@ -26,6 +26,8 @@ benchmarks/data/
 
 # Secrets
 .env
+# Vault's unseal key and root token (written by the Ansible vault role)
+.vault/
 *.pem
 *.key
 ansible/**/vault_pass*

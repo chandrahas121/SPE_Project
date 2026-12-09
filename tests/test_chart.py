@@ -81,6 +81,7 @@ def test_renders_expected_objects():
         ("HorizontalPodAutoscaler", "loopserve"),
         ("PersistentVolumeClaim", "loopserve-models"),
         ("ConfigMap", "loopserve-grafana-dashboard"),
+        ("ServiceAccount", "loopserve"),
     }
 
 
@@ -365,3 +366,40 @@ def test_environment_adapter_is_served_with_its_checksum():
         assert re.fullmatch(r"[0-9a-f]{64}", adapter["sha256"])
         fenv = {e["name"]: e["value"] for e in pod_spec(objs)["initContainers"][0]["env"]}
         assert fenv["ADAPTER_SHA256"] == adapter["sha256"]
+
+
+# ---- Vault -------------------------------------------------------------------------------------
+
+
+def test_pods_run_as_their_own_service_account():
+    objs = render()
+    assert pod_spec(objs)["serviceAccountName"] == "loopserve"
+    assert ("ServiceAccount", "loopserve") in objs
+
+
+def test_vault_injector_is_off_unless_enabled():
+    annotations = rollout(render("--set", "vault.enabled=false"))["spec"]["template"]["metadata"]["annotations"]
+    assert not any(k.startswith("vault.hashicorp.com/") for k in annotations)
+
+
+def test_vault_injector_writes_the_artifact_token_before_the_download():
+    a = rollout(render("--set", "vault.enabled=true"))["spec"]["template"]["metadata"]["annotations"]
+    assert a["vault.hashicorp.com/agent-inject"] == "true"
+    assert a["vault.hashicorp.com/role"] == "loopserve"
+    assert a["vault.hashicorp.com/agent-init-first"] == "true"  # before fetch-model
+    assert a["vault.hashicorp.com/agent-pre-populate-only"] == "true"  # no sidecar left running
+    path = a["vault.hashicorp.com/agent-inject-secret-artifacts-token"]
+    assert path == "secret/data/loopserve/artifacts"
+    assert f'secret "{path}"' in a["vault.hashicorp.com/agent-inject-template-artifacts-token"]
+    # the policy the role is bound to reads exactly this path
+    assert f'path "{path}"' in (REPO / "infra" / "vault" / "policies" / "loopserve-pod.hcl").read_text()
+
+
+def test_fetch_sends_the_vault_token_only_when_it_has_one():
+    script = pod_spec(render())["initContainers"][0]["args"][0]
+    assert "if [ -s /vault/secrets/artifacts-token ]" in script
+    assert "Authorization: Bearer" in script and '-H "@$4"' in script
+
+
+def test_environment_turns_vault_on():
+    assert yaml.safe_load(ENV_LOCAL.read_text())["vault"]["enabled"] is True

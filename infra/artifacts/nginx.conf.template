@@ -1,0 +1,28 @@
+# Read-only file server for model adapters. GET of exact files only: no directory listing, no
+# uploads, nothing outside /srv/adapters. Downloads need the bearer token kept in Vault
+# (secret/loopserve/artifacts); pods get it from the Vault Agent Injector.
+# A template: the nginx image fills in ${ARTIFACTS_TOKEN} at start (nginx's own $variables are left alone).
+server {
+    listen 80;
+    server_name _;
+    server_tokens off;
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    location /adapters/ {
+        if ($http_authorization != "Bearer ${ARTIFACTS_TOKEN}") {
+            return 401;
+        }
+        alias /srv/adapters/;
+        autoindex off;
+        limit_except GET { deny all; }
+        default_type application/octet-stream;
+    }
+
+    location / {
+        return 404;
+    }
+}

@@ -1,8 +1,8 @@
-# Jenkins plugins, every version pinned (76 = the 9 we use + their dependencies), so a rebuilt
+# Jenkins plugins, every version pinned (the 10 we use + their dependencies, 77 in all), so a rebuilt
 # image is identical to the tested one. We depend directly on:
 #   configuration-as-code, job-dsl, workflow-aggregator, git, github, credentials-binding,
-#   timestamper, pipeline-stage-view, pipeline-graph-view
-# To upgrade: list those 9 names without versions, build, start Jenkins, and re-export with
+#   timestamper, pipeline-stage-view, pipeline-graph-view, hashicorp-vault-plugin
+# To upgrade: list those 10 names without versions, build, start Jenkins, and re-export with
 #   curl -sg -u admin:$JENKINS_ADMIN_PASSWORD 'http://localhost:8085/pluginManager/api/json?tree=plugins[shortName,version]'
 antisamy-markup-formatter:173.v680e3a_b_69ff3
 apache-httpcomponents-client-4-api:4.5.14-269.vfa_2321039a_83
@@ -25,6 +25,7 @@ git-client:6.7.1
 github:1.48.0
 github-api:1.330-492.v3941a_032db_2a_
 gson-api:2.15.0-212.v085f60a_8093b_
+hashicorp-vault-plugin:384.vda_86ec66c537
 instance-identity:203.v15e81a_1b_7a_38
 ionicons-api:94.vcc3065403257
 jackson-annotations2-api:2.23-28.v3db_d0f5f2387

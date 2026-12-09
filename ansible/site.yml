@@ -17,6 +17,8 @@
       tags: [always]
     - role: kind_cluster
       tags: [cluster]
+    - role: vault
+      tags: [vault]
     - role: traefik
       tags: [ingress]
     - role: monitoring

@@ -1,0 +1,317 @@
+# Vault server (host Compose), initialised and unsealed, with:
+#   secret/loopserve/jenkins    Jenkins' secrets, seeded once from .env; read by Jenkins via AppRole
+#   secret/loopserve/artifacts  the artifact server's access token; read by pods via Kubernetes auth
+# and the Agent Injector in kind. Talks to Vault's HTTP API with ansible.builtin.uri (no hvac needed).
+# Each step checks first and changes only what's missing, so a rerun reports changed=0.
+- name: Start the Vault server
+  community.docker.docker_compose_v2:
+    project_src: "{{ repo_root }}/infra/vault"
+    state: present
+
+- name: Wait for Vault to answer (any state)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/health"
+    status_code: [200, 429, 472, 473, 501, 503]
+  register: vault_health
+  retries: 20
+  delay: 3
+  until: vault_health is succeeded
+
+- name: Keep the init keys in an owner-only folder (gitignored)
+  ansible.builtin.file:
+    path: "{{ vault_keys_file | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Initialise Vault (first run only)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/init"
+    method: PUT
+    body_format: json
+    # One key share: a single-person laptop setup. Production would use 5 shares and a threshold of 3.
+    body: {secret_shares: 1, secret_threshold: 1}
+  register: vault_init
+  when: vault_health.status == 501
+  changed_when: true
+  no_log: true
+
+- name: Save the unseal key and root token
+  ansible.builtin.copy:
+    content: "{{ vault_init.json | to_nice_json }}"
+    dest: "{{ vault_keys_file }}"
+    mode: "0600"
+  when: vault_init is not skipped
+  no_log: true
+
+- name: Read the unseal key and root token
+  ansible.builtin.slurp:
+    src: "{{ vault_keys_file }}"
+  register: vault_keys_raw
+  no_log: true
+
+- name: Remember the root token for the API calls below
+  ansible.builtin.set_fact:
+    vault_keys: "{{ vault_keys_raw.content | b64decode | from_json }}"
+    vault_headers:
+      X-Vault-Token: "{{ (vault_keys_raw.content | b64decode | from_json).root_token }}"
+  no_log: true
+
+- name: Check whether Vault is sealed
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/seal-status"
+  register: seal_status
+
+- name: Unseal Vault (after every restart)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body: {key: "{{ vault_keys.keys_base64[0] }}"}
+  when: seal_status.json.sealed
+  changed_when: true
+  no_log: true
+
+# ---- secrets engine, auth methods, policies ------------------------------------------------------
+
+- name: List the mounted secrets engines
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/mounts"
+    headers: "{{ vault_headers }}"
+  register: vault_mounts
+
+- name: Enable the KV v2 secrets engine at secret/
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/mounts/secret"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body: {type: kv, options: {version: "2"}}
+    status_code: [200, 204]
+  when: "'secret/' not in vault_mounts.json.data"
+  changed_when: true
+
+- name: List the enabled auth methods
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/auth"
+    headers: "{{ vault_headers }}"
+  register: vault_auth
+
+- name: Enable AppRole (Jenkins) and Kubernetes (pods) auth
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/auth/{{ item }}"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body: {type: "{{ item }}"}
+    status_code: [200, 204]
+  loop: [approle, kubernetes]
+  when: (item ~ '/') not in vault_auth.json.data
+  changed_when: true
+
+- name: Read the current policies
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/policies/acl/{{ item }}"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  loop: "{{ vault_policies }}"
+  register: current_policies
+
+- name: Write the policies from infra/vault/policies (when they differ)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/sys/policies/acl/{{ item.item }}"
+    method: PUT
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body: {policy: "{{ lookup('file', repo_root ~ '/infra/vault/policies/' ~ item.item ~ '.hcl') }}"}
+    status_code: [200, 204]
+  loop: "{{ current_policies.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: >-
+    item.status == 404 or
+    (item.json.data.policy | trim) != (lookup('file', repo_root ~ '/infra/vault/policies/' ~ item.item ~ '.hcl') | trim)
+  changed_when: true
+
+# ---- secrets (seeded once; Vault is the source of truth afterwards) ------------------------------
+
+- name: Check for Jenkins' secrets
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/secret/data/loopserve/jenkins"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  register: jenkins_secret
+  no_log: true  # the response holds the secret itself
+
+- name: Read .env to seed Jenkins' secrets
+  ansible.builtin.slurp:
+    src: "{{ env_file }}"
+  register: env_for_vault
+  when: jenkins_secret.status == 404
+  no_log: true
+
+- name: Collect Jenkins' secrets from .env
+  ansible.builtin.set_fact:
+    jenkins_seed: >-
+      {{ jenkins_seed | default({}) | combine({item: ((env_for_vault.content | b64decode).splitlines()
+         | select('match', item ~ '=') | first).split('=', 1)[1]}) }}
+  loop: "{{ vault_jenkins_keys }}"
+  when: jenkins_secret.status == 404
+  no_log: true
+
+- name: Seed Jenkins' secrets from .env (first run only)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/secret/data/loopserve/jenkins"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body: {data: "{{ jenkins_seed }}"}
+  when: jenkins_secret.status == 404
+  changed_when: true
+  no_log: true
+
+- name: Check for the artifact server's token
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/secret/data/loopserve/artifacts"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  register: artifacts_secret
+  no_log: true  # the response holds the secret itself
+
+- name: Create the artifact server's token (first run only)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/secret/data/loopserve/artifacts"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      data:
+        token: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=40) }}"
+  when: artifacts_secret.status == 404
+  changed_when: true
+  no_log: true
+
+# ---- Jenkins: AppRole ----------------------------------------------------------------------------
+
+- name: Check for Jenkins' AppRole
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/approle/role/jenkins"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  register: jenkins_role
+
+- name: Create Jenkins' AppRole (read-only access to its own secrets)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/approle/role/jenkins"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body: {token_policies: [jenkins], token_ttl: 1h, token_max_ttl: 4h, secret_id_ttl: 0}
+    status_code: [200, 204]
+  when: jenkins_role.status == 404
+  changed_when: true
+
+- name: Read Jenkins' role_id
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/approle/role/jenkins/role-id"
+    headers: "{{ vault_headers }}"
+  register: jenkins_role_id
+
+- name: Read .env to see whether Jenkins already has a secret_id
+  ansible.builtin.slurp:
+    src: "{{ env_file }}"
+  register: env_now
+  no_log: true
+
+- name: Issue Jenkins a secret_id (first run only)
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/approle/role/jenkins/secret-id"
+    method: POST
+    headers: "{{ vault_headers }}"
+  register: jenkins_secret_id
+  when: (env_now.content | b64decode) is not regex('(?m)^VAULT_JENKINS_SECRET_ID=.+')
+  changed_when: true
+  no_log: true
+
+- name: Store Jenkins' AppRole login in .env (the only secret Jenkins' container keeps)
+  ansible.builtin.lineinfile:
+    path: "{{ env_file }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    mode: "0600"
+  loop: >-
+    {{ [{'key': 'VAULT_JENKINS_ROLE_ID', 'value': jenkins_role_id.json.data.role_id}]
+       + ([{'key': 'VAULT_JENKINS_SECRET_ID', 'value': jenkins_secret_id.json.data.secret_id}]
+          if jenkins_secret_id is not skipped else []) }}
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+# ---- pods: Kubernetes auth + Agent Injector ------------------------------------------------------
+
+- name: Create the service account Vault uses to review pod tokens
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} apply -f {{ repo_root }}/infra/vault/k8s-auth.yaml
+  register: k8s_auth_apply
+  changed_when: k8s_auth_apply.stdout_lines | reject('search', 'unchanged') | list | length > 0
+
+- name: Read the reviewer token and the cluster CA
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} -n kube-system get secret vault-auth-token -o json
+  register: reviewer_secret
+  changed_when: false
+  retries: 10
+  delay: 2
+  until: (reviewer_secret.stdout | from_json).data.token is defined
+  no_log: true
+
+- name: Read Vault's Kubernetes auth configuration
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/kubernetes/config"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  register: k8s_auth_config
+
+- name: Point Kubernetes auth at the kind API server
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/kubernetes/config"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      kubernetes_host: "{{ vault_kubernetes_host }}"
+      kubernetes_ca_cert: "{{ (reviewer_secret.stdout | from_json).data['ca.crt'] | b64decode }}"
+      token_reviewer_jwt: "{{ (reviewer_secret.stdout | from_json).data.token | b64decode }}"
+    status_code: [200, 204]
+  when: >-
+    k8s_auth_config.status == 404 or
+    k8s_auth_config.json.data.kubernetes_host | default('') != vault_kubernetes_host
+  changed_when: true
+  no_log: true
+
+- name: Check for the pods' Kubernetes auth role
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/kubernetes/role/loopserve"
+    headers: "{{ vault_headers }}"
+    status_code: [200, 404]
+  register: pod_role
+
+- name: Let the loopserve service account read the artifact token
+  ansible.builtin.uri:
+    url: "{{ vault_url }}/v1/auth/kubernetes/role/loopserve"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      bound_service_account_names: [loopserve]
+      bound_service_account_namespaces: [loopserve]
+      token_policies: [loopserve-pod]
+      token_ttl: 1h
+    status_code: [200, 204]
+  when: pod_role.status == 404
+  changed_when: true
+
+- name: Install the Vault Agent Injector
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: vault

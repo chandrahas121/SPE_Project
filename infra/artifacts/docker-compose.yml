@@ -3,7 +3,7 @@
 #   docker compose -f infra/artifacts/docker-compose.yml up -d
 #
 # The pod's init container downloads http://loopserve-artifacts/adapters/<version>/adapter.gguf
-# and checks its sha256 (from deploy/env/<env>/values.yaml) before llama-server loads it.
+# with the token the Vault Agent Injector gives it, and checks its sha256 (from deploy/env/<env>/values.yaml) before llama-server loads it.
 # A stand-in for the MinIO registry planned in Phase 4: the pod side (URL + sha256 check) stays
 # the same when the store behind it changes. Adapters reach ./adapters from train/outputs/<version>/.
 name: loopserve-artifacts
@@ -17,9 +17,14 @@ services:
     tmpfs:
       - /var/cache/nginx
       - /var/run
+      - /etc/nginx/conf.d  # the image renders templates/default.conf.template here at start
+    environment:
+      # Downloads need this bearer token. It lives in Vault (secret/loopserve/artifacts); the Ansible
+      # artifacts role reads it from there. By hand: ARTIFACTS_TOKEN=$(...) docker compose up -d
+      ARTIFACTS_TOKEN: ${ARTIFACTS_TOKEN:?read it from Vault secret/loopserve/artifacts}
     volumes:
       - ../../adapters:/srv/adapters:ro
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     ports:
       - "127.0.0.1:8099:80"  # only for checking from the laptop
     networks:

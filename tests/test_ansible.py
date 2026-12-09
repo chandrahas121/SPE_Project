@@ -74,16 +74,71 @@ def test_every_helm_release_is_installed_by_a_role():
 
 def test_paths_the_roles_use_exist():
     text = "\n".join((p.read_text()) for p in (ANSIBLE / "roles").glob("*/tasks/main.yml"))
-    local_only = {"adapters"}  # gitignored model files; preflight only warns when they're missing
+    # gitignored local data: model files (preflight only warns) and Vault's keys (created at init)
+    local_only = {"adapters"}
     for rel in re.findall(r"\{\{ repo_root \}\}/([\w./-]+)", text):
-        if rel not in local_only:
+        if rel not in local_only and not rel.startswith(".vault"):
             assert (REPO / rel).exists(), rel
 
 
-def test_preflight_requires_every_secret_jenkins_compose_needs():
-    compose = (REPO / "infra" / "jenkins" / "docker-compose.yml").read_text()
-    required_by_compose = set(re.findall(r"\$\{([A-Z_]+):\?", compose))
-    assert required_by_compose <= set(GROUP_VARS["required_env_keys"])
+VAULT_DEFAULTS = yaml.safe_load((ANSIBLE / "roles" / "vault" / "defaults" / "main.yml").read_text())
+
+
+def test_jenkins_starts_with_only_its_vault_login_from_env():
+    """Jenkins' container needs only the AppRole login, which the vault role writes to .env. The
+    secrets themselves are seeded into Vault from .env, so preflight still requires them."""
+    jenkins_env = yaml.safe_load((REPO / "infra" / "jenkins" / "docker-compose.yml").read_text())["services"][
+        "jenkins"
+    ]["environment"]
+    required = {m for v in jenkins_env.values() for m in re.findall(r"\$\{([A-Z_]+):\?", str(v))}
+    assert required == {"VAULT_JENKINS_ROLE_ID", "VAULT_JENKINS_SECRET_ID"}
+    assert set(VAULT_DEFAULTS["vault_jenkins_keys"]) <= set(GROUP_VARS["required_env_keys"])
+
+
+def test_vault_comes_before_everything_that_reads_from_it():
+    order = {role: i for i, role in enumerate(ROLES)}
+    assert order["kind_cluster"] < order["vault"]  # Kubernetes auth needs the API server
+    for consumer in ("artifacts", "argocd", "jenkins"):
+        assert order["vault"] < order[consumer], consumer
+
+
+# Results or arguments that hold secrets: Vault's keys and root token, .env, issued credentials,
+# secret data read back from Vault, and generated tokens.
+SENSITIVE = (
+    "ansible.builtin.slurp",
+    "vault_init",
+    "vault_keys",
+    "jenkins_seed",
+    "jenkins_secret_id",
+    "reviewer_secret",
+    "/v1/secret/data/",
+    "ansible.builtin.password",
+)
+
+
+@pytest.mark.parametrize("role", ["preflight", "vault", "artifacts"])
+def test_tasks_that_touch_secrets_never_log_them(role):
+    for task in role_tasks(role):
+        text = yaml.safe_dump({k: v for k, v in task.items() if k != "when"})
+        if any(re.search(rf"(?<![\w]){re.escape(marker)}(?![\w])", text) for marker in SENSITIVE):
+            assert task.get("no_log") is True, f"{role}: '{task['name']}' handles a secret without no_log"
+
+
+def test_vault_policies_grant_read_on_their_own_path_only():
+    policies = REPO / "infra" / "vault" / "policies"
+    expected = {"jenkins": "secret/data/loopserve/jenkins", "loopserve-pod": "secret/data/loopserve/artifacts"}
+    assert set(VAULT_DEFAULTS["vault_policies"]) == set(expected)
+    for name, path in expected.items():
+        text = (policies / f"{name}.hcl").read_text()
+        assert re.findall(r'path "([^"]+)"', text) == [path]
+        assert re.findall(r"capabilities = \[([^\]]*)\]", text) == ['"read"']
+
+
+def test_vault_keeps_its_keys_out_of_git():
+    gitignore = (REPO / ".gitignore").read_text().splitlines()
+    assert ".vault/" in gitignore and ".env" in gitignore
+    assert ".vault/" in (REPO / ".dockerignore").read_text().splitlines()
+    assert VAULT_DEFAULTS["vault_keys_file"].endswith(".vault/init.json")
 
 
 def test_modules_come_from_builtin_or_pinned_collections():
@@ -92,7 +147,8 @@ def test_modules_come_from_builtin_or_pinned_collections():
         re.fullmatch(r"\d+\.\d+\.\d+", str(c["version"]))
         for c in yaml.safe_load((ANSIBLE / "requirements.yml").read_text())["collections"]
     )
-    task_keys = {"name", "vars", "register", "when", "loop", "changed_when", "failed_when", "retries"}
+    task_keys = {"name", "vars", "register", "when", "loop", "loop_control", "changed_when", "failed_when"}
+    task_keys |= {"retries"}
     task_keys |= {"delay", "until", "environment", "no_log", "tags"}
     for role, task in all_tasks():
         (module,) = [k for k in task if k not in task_keys]

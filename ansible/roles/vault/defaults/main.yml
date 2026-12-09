@@ -1,0 +1,14 @@
+vault_url: http://127.0.0.1:8200
+vault_addr_in_cluster: http://loopserve-vault:8200
+vault_keys_file: "{{ repo_root }}/.vault/init.json"
+# kind's API server as Vault sees it on the kind Docker network (for TokenReview).
+vault_kubernetes_host: "https://{{ kind_cluster_name }}-control-plane:6443"
+vault_policies: [jenkins, loopserve-pod]
+# What Jenkins' JCasC reads from secret/loopserve/jenkins (seeded once from .env).
+vault_jenkins_keys:
+  - DOCKERHUB_USERNAME
+  - DOCKERHUB_TOKEN
+  - GITHUB_BOT_USER
+  - GITHUB_BOT_TOKEN
+  - GITHUB_WEBHOOK_SECRET
+  - JENKINS_ADMIN_PASSWORD

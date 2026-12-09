@@ -49,7 +49,19 @@ spec:
         {{- include "loopserve.selectorLabels" . | nindent 8 }}
       annotations:
         loopserve/adapter-version: {{ .Values.adapter.version | quote }}
+        {{- if .Values.vault.enabled }}
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: {{ .Values.vault.role | quote }}
+        # Only an init container (no sidecar): the token is needed once, to download the adapter.
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        # Run before fetch-model, which reads the token.
+        vault.hashicorp.com/agent-init-first: "true"
+        vault.hashicorp.com/agent-inject-secret-artifacts-token: {{ .Values.vault.artifactsSecretPath | quote }}
+        vault.hashicorp.com/agent-inject-template-artifacts-token: |
+          {{ "{{" }}- with secret "{{ .Values.vault.artifactsSecretPath }}" -{{ "}}" }}{{ "{{" }} .Data.data.token {{ "}}" }}{{ "{{" }}- end -{{ "}}" }}
+        {{- end }}
     spec:
+      serviceAccountName: {{ include "loopserve.name" . }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -68,7 +80,13 @@ spec:
                 fi
                 echo "downloading $1"
                 mkdir -p "$(dirname "$3")"
-                curl -fL --retry 3 -o "$3.part.$HOSTNAME" "$1"
+                # The artifact server wants the bearer token Vault's agent wrote (when Vault is on).
+                set -- "$1" "$2" "$3" /dev/null
+                if [ -s /vault/secrets/artifacts-token ]; then
+                  printf 'Authorization: Bearer %s\n' "$(cat /vault/secrets/artifacts-token)" > /tmp/auth-header
+                  set -- "$1" "$2" "$3" /tmp/auth-header
+                fi
+                curl -fL --retry 3 -H "@$4" -o "$3.part.$HOSTNAME" "$1"
                 echo "$2  $3.part.$HOSTNAME" | sha256sum -c
                 mv "$3.part.$HOSTNAME" "$3"
               }

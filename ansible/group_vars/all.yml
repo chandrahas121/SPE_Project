@@ -21,6 +21,7 @@ helm_repos:
   argo: https://argoproj.github.io/argo-helm
   prometheus-community: https://prometheus-community.github.io/helm-charts
   metrics-server: https://kubernetes-sigs.github.io/metrics-server/
+  hashicorp: https://helm.releases.hashicorp.com
 
 # release name → chart, version, namespace, values_file (relative to the repo root)
 helm_releases:
@@ -49,6 +50,11 @@ helm_releases:
     version: 10.20.2
     namespace: argocd
     values_file: infra/platform/argocd-values.yaml
+  vault:
+    chart: hashicorp/vault
+    version: 0.35.0
+    namespace: vault
+    values_file: infra/platform/vault-injector-values.yaml
 
 jenkins_url: http://localhost:8085
 kibana_url: http://localhost:5601

@@ -92,13 +92,28 @@ def test_casc_holds_no_secrets_only_references():
     assert admin["password"] == "${JENKINS_ADMIN_PASSWORD}"
 
 
-def test_casc_env_references_are_provided_by_compose():
+def test_casc_secrets_come_from_vault_not_the_container_environment():
+    """casc.yaml's ${...} references resolve from Vault (CASC_VAULT_PATHS); compose passes only the
+    AppRole login, never a secret itself."""
     lines = (REPO / "infra" / "jenkins" / "casc.yaml").read_text().splitlines()
     code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
     referenced = set(re.findall(r"\$\{([A-Z_]+)\}", code))
-    assert referenced
-    provided = set(JENKINS_COMPOSE["services"]["jenkins"]["environment"])
-    assert referenced <= provided
+    seeded = set(
+        yaml.safe_load((REPO / "ansible" / "roles" / "vault" / "defaults" / "main.yml").read_text())[
+            "vault_jenkins_keys"
+        ]
+    )
+    assert referenced and referenced <= seeded
+    env = JENKINS_COMPOSE["services"]["jenkins"]["environment"]
+    assert set(env) == {
+        "CASC_VAULT_URL",
+        "CASC_VAULT_APPROLE",
+        "CASC_VAULT_APPROLE_SECRET",
+        "CASC_VAULT_PATHS",
+        "CASC_VAULT_ENGINE_VERSION",
+    }
+    assert env["CASC_VAULT_PATHS"] == "secret/loopserve/jenkins"
+    assert not referenced & set(env), "a secret is passed in the container environment"
 
 
 def test_jenkins_is_locked_down():

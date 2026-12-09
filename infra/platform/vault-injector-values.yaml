@@ -1,0 +1,20 @@
+# Vault Agent Injector only (the Vault server runs on the host, infra/vault). Pods annotated with
+# vault.hashicorp.com/agent-inject get an init container that logs in with Kubernetes auth and writes
+# their secrets to /vault/secrets before the app starts.
+#
+#   helm upgrade --install vault hashicorp/vault --version 0.35.0 \
+#     -n vault --create-namespace -f infra/platform/vault-injector-values.yaml --wait
+global:
+  externalVaultAddr: http://loopserve-vault:8200
+server:
+  enabled: false
+injector:
+  enabled: true
+  replicas: 1
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  agentDefaults:
+    cpuRequest: 10m
+    memRequest: 16Mi
+    memLimit: 64Mi

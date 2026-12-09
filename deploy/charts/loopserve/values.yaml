@@ -34,6 +34,14 @@ adapter:
   # The init container downloads <baseUrl>/<version>/adapter.gguf (infra/artifacts serves ./adapters).
   baseUrl: http://loopserve-artifacts/adapters
 
+# Vault Agent Injector: before the app starts, a Vault agent logs in with the pod's service account
+# (Kubernetes auth) and writes the artifact server's token to /vault/secrets/artifacts-token.
+# Needs the Vault server + injector (ansible --tags vault); off by default so the chart renders anywhere.
+vault:
+  enabled: false
+  role: loopserve
+  artifactsSecretPath: secret/data/loopserve/artifacts
+
 llm:
   # Must stay on the same llama.cpp build as the GGUF converter in train/Dockerfile.
   image: ghcr.io/ggml-org/llama.cpp:server-b12627

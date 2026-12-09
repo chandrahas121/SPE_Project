@@ -10,7 +10,8 @@ roles (Phase 4) will wrap these same steps; until then, run them by hand in this
 | `platform/` | Helm values: Traefik, Argo CD, Prometheus/Grafana, Argo Rollouts, metrics-server |
 | `jenkins/` | Jenkins image (plugins, JCasC), Compose stack with the ngrok webhook tunnel |
 | `elk/` | Elasticsearch + Kibana Compose stack, Filebeat DaemonSet, Kibana dashboard |
-| `artifacts/` | Read-only nginx that serves `./adapters` to the cluster (`http://loopserve-artifacts/adapters/...`) |
+| `artifacts/` | Read-only nginx that serves `./adapters` to the cluster; downloads need a token from Vault |
+| `vault/` | Vault server (Compose), its policies, and the account Vault uses to check pod tokens |
 
 ## Prerequisites
 
@@ -43,6 +44,7 @@ ansible-playbook site.yml --tags elk                     # one layer: cluster, i
 ```
 
 `preflight` runs first every time. It checks the tools, the secrets in `.env`, the adapters and free RAM.
+The `vault` role runs right after the cluster, because Jenkins and the artifact server read their secrets from it.
 The manual steps below do the same thing by hand.
 
 ## Bring-up by hand (from the repo root)
@@ -62,12 +64,19 @@ helm upgrade --install traefik traefik/traefik --version 42.4.3 \
 helm upgrade --install monitoring prometheus-community/kube-prometheus-stack --version 94.4.2 \
   -n monitoring --create-namespace -f infra/platform/monitoring-values.yaml --timeout 10m
 
+# 2b. Vault: the server on the host, then init/unseal/configure (only the Ansible role does that part),
+#     and the Agent Injector in kind
+docker compose -f infra/vault/docker-compose.yml up -d
+(cd ansible && ansible-playbook site.yml --tags vault)   # also installs the injector:
+helm upgrade --install vault hashicorp/vault --version 0.35.0 \
+  -n vault --create-namespace -f infra/platform/vault-injector-values.yaml --wait
+
 # 3. Canary controller + pod metrics for the HPA, and the adapter file server
 helm upgrade --install argo-rollouts argo/argo-rollouts --version 2.43.12 \
   -n argo-rollouts --create-namespace -f infra/platform/argo-rollouts-values.yaml --wait
 helm upgrade --install metrics-server metrics-server/metrics-server --version 3.14.0 \
   -n kube-system -f infra/platform/metrics-server-values.yaml --wait
-docker compose -f infra/artifacts/docker-compose.yml up -d
+ARTIFACTS_TOKEN=<from Vault: secret/loopserve/artifacts> docker compose -f infra/artifacts/docker-compose.yml up -d
 
 # 4. Argo CD + the LoopServe Application (deploys whatever deploy/ on main says)
 helm upgrade --install argocd argo/argo-cd --version 10.20.2 \
@@ -93,7 +102,8 @@ Later pods reuse it.
 | LoopServe (split stable/canary by weight) | http://loopserve.localhost:8088 | — |
 | Stable side only / canary side only | http://stable.loopserve.localhost:8088 / http://canary.loopserve.localhost:8088 | — |
 | Argo Rollouts dashboard | http://rollouts.localhost:8088 | — (read-only) |
-| Jenkins | http://localhost:8085 | `admin` / `JENKINS_ADMIN_PASSWORD` from `.env` |
+| Jenkins | http://localhost:8085 | `admin` / `JENKINS_ADMIN_PASSWORD` (in Vault, seeded from `.env`) |
+| Vault | http://127.0.0.1:8200/ui | root token in `.vault/init.json` (gitignored, owner-only) |
 | Argo CD | http://argocd.localhost:8088 | `admin` / `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' \| base64 -d` |
 | Grafana | http://grafana.localhost:8088 | `admin` / `kubectl -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' \| base64 -d` |
 | Prometheus | http://prometheus.localhost:8088 | — |
@@ -112,6 +122,23 @@ In the repo's **Settings → Webhooks → Add webhook**:
 - **Events:** just the push event
 
 Until the webhook exists, start builds from Jenkins (**loopserve → Build with Parameters**).
+
+## Secrets (Vault)
+
+| Path | Holds | Read by | Auth |
+|---|---|---|---|
+| `secret/loopserve/jenkins` | Docker Hub token, GitHub bot token, webhook secret, admin password | Jenkins at start (JCasC Vault plugin) | AppRole `jenkins`; its role_id/secret_id are the only secrets in Jenkins' environment (`VAULT_JENKINS_*` in `.env`) |
+| `secret/loopserve/artifacts` | bearer token for the adapter server | LoopServe pods, via the Agent Injector's init container | Kubernetes auth, service account `loopserve` in namespace `loopserve` |
+
+Each policy grants read on its own path only (`infra/vault/policies/`). The first run of the vault
+role seeds Jenkins' secrets from `.env`; after that Vault is the source of truth. To change a secret,
+write it in Vault (UI or `vault kv put`) and restart Jenkins.
+
+**After a laptop restart** Vault comes back *sealed*, and Jenkins can't start until it's unsealed:
+
+```bash
+cd ansible && ansible-playbook site.yml --tags vault,jenkins,artifacts
+```
 
 ## The pipeline in one picture
 
@@ -196,7 +223,9 @@ docker compose --env-file .env -f infra/jenkins/docker-compose.yml down -v
 | Argo CD app stays `Progressing` | A canary is running (`kubectl argo rollouts get rollout loopserve -n loopserve`), or the first pod is downloading the model (~2 min) |
 | Rollout `Degraded` / Argo CD app `Degraded` | A canary was aborted; stable still serves. `kubectl -n loopserve get analysisrun` and the golden Job's log say why. The next commit to `deploy/` starts a new canary |
 | Golden Job: "still serves revision X" | The canary pod never became ready within 4 minutes (model or adapter download, warm-up). Check the canary pod's `fetch-model` and `llm` logs |
-| Pod stuck in `Init` | `fetch-model` log: a sha256 mismatch or the artifact server is down (`docker ps \| grep loopserve-artifacts`) |
+| Pod stuck in `Init` | `fetch-model` log: a sha256 mismatch or the artifact server is down (`docker ps \| grep loopserve-artifacts`). `vault-agent-init` log: Vault sealed or unreachable |
+| Jenkins won't start after a restart | Vault is sealed: run the vault role (above). `docker logs loopserve-jenkins` shows the Vault error |
+| Adapter download returns 401 | The artifact server's token doesn't match Vault's; rerun `--tags artifacts` |
 | Pod `ImagePullBackOff` | `image.tag` in `deploy/env/local/values.yaml` isn't on Docker Hub yet; run the pipeline |
 | Kibana or Grafana restarting | Out of memory; check `free -h` and close apps. The limits are in the values/Compose files |
 | No documents in `loopserve-*` | `kubectl -n logging logs ds/filebeat`; Elasticsearch must be up and on the `kind` network |

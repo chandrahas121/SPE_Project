@@ -1,0 +1,35 @@
+# HashiCorp Vault server on the host, on the kind Docker network (as loopserve-vault).
+#
+#   docker compose -f infra/vault/docker-compose.yml up -d     # then init/unseal/configure:
+#   cd ansible && ansible-playbook site.yml --tags vault
+#
+# Real server mode with file storage (not dev mode): it starts sealed after every restart and the
+# Ansible vault role unseals it with the key saved at init in the gitignored .vault/ folder.
+# Jenkins (AppRole) and pods (Kubernetes auth, Agent Injector) read their secrets from it.
+name: loopserve-vault
+
+services:
+  vault:
+    image: hashicorp/vault:2.2.2
+    container_name: loopserve-vault
+    restart: unless-stopped
+    # The image entrypoint adds -config=/vault/config (where vault.hcl is mounted); adding it again
+    # here loads the file twice and the second listener fails with "address already in use".
+    command: ["server"]
+    environment:
+      VAULT_ADDR: http://127.0.0.1:8200
+    volumes:
+      - ./vault.hcl:/vault/config/vault.hcl:ro
+      - vault-data:/vault/file
+    ports:
+      - "127.0.0.1:8200:8200"
+    networks:
+      - kind
+    mem_limit: 256m
+
+networks:
+  kind:
+    external: true
+
+volumes:
+  vault-data:
