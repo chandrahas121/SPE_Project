@@ -1,0 +1,5 @@
+# The control node and the target are the same laptop.
+all:
+  hosts:
+    laptop:
+      ansible_connection: local

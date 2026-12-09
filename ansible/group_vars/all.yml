@@ -1,0 +1,54 @@
+# Settings shared by every role. Chart versions here are the ones infra/README.md documents;
+# tests/test_ansible.py checks that they stay in step.
+repo_root: "{{ playbook_dir | dirname }}"
+env_file: "{{ repo_root }}/.env"
+
+kind_cluster_name: loopserve
+kube_context: "kind-{{ kind_cluster_name }}"
+
+# Secrets Jenkins needs at start; preflight fails early if .env lacks any of them.
+required_env_keys:
+  - DOCKERHUB_USERNAME
+  - DOCKERHUB_TOKEN
+  - GITHUB_BOT_USER
+  - GITHUB_BOT_TOKEN
+  - GITHUB_WEBHOOK_SECRET
+  - JENKINS_ADMIN_PASSWORD
+  - NGROK_AUTHTOKEN
+
+helm_repos:
+  traefik: https://traefik.github.io/charts
+  argo: https://argoproj.github.io/argo-helm
+  prometheus-community: https://prometheus-community.github.io/helm-charts
+  metrics-server: https://kubernetes-sigs.github.io/metrics-server/
+
+# release name → chart, version, namespace, values_file (relative to the repo root)
+helm_releases:
+  traefik:
+    chart: traefik/traefik
+    version: 42.4.3
+    namespace: traefik
+    values_file: infra/platform/traefik-values.yaml
+  monitoring:
+    chart: prometheus-community/kube-prometheus-stack
+    version: 94.4.2
+    namespace: monitoring
+    values_file: infra/platform/monitoring-values.yaml
+  argo-rollouts:
+    chart: argo/argo-rollouts
+    version: 2.43.12
+    namespace: argo-rollouts
+    values_file: infra/platform/argo-rollouts-values.yaml
+  metrics-server:
+    chart: metrics-server/metrics-server
+    version: 3.14.0
+    namespace: kube-system
+    values_file: infra/platform/metrics-server-values.yaml
+  argocd:
+    chart: argo/argo-cd
+    version: 10.20.2
+    namespace: argocd
+    values_file: infra/platform/argocd-values.yaml
+
+jenkins_url: http://localhost:8085
+kibana_url: http://localhost:5601

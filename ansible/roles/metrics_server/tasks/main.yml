@@ -1,0 +1,14 @@
+# Pod CPU for the HorizontalPodAutoscaler.
+- name: Install metrics-server
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: metrics-server
+
+- name: Wait until pod metrics are available
+  ansible.builtin.command: kubectl --context {{ kube_context }} top node
+  changed_when: false
+  register: top_node
+  retries: 20
+  delay: 6
+  until: top_node.rc == 0

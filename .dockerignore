@@ -13,8 +13,9 @@ models/
 adapters/
 # train/ code is needed by the test stage; outputs (adapters, checkpoints) never are
 train/outputs/
-# deploy/, infra/ and the Jenkinsfile are read by the config tests in the test stage;
+# deploy/, infra/, ansible/ and the Jenkinsfile are read by the config tests in the test stage;
 # the runtime stage never copies them.
-ansible/
 *.pdf
 *.md
+# tests/test_ansible.py checks the playbook against the runbook
+!infra/README.md

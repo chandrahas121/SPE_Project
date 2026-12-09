@@ -29,7 +29,23 @@ roles (Phase 4) will wrap these same steps; until then, run them by hand in this
 
 - About 7 GB of free RAM for everything (check with `free -h`). Close heavy desktop apps first.
 
-## Bring-up (from the repo root)
+## Bring-up with Ansible (one command)
+
+`ansible/site.yml` runs every step below in order, with one role per layer. It's idempotent: on a
+running platform it reports `changed=0`.
+
+```bash
+cd ansible
+ansible-galaxy collection install -r requirements.yml   # once: kubernetes.core, community.docker
+ansible-playbook site.yml                                # everything
+ansible-playbook site.yml --tags elk                     # one layer: cluster, ingress, monitoring,
+                                                         # rollouts, hpa, artifacts, argocd, jenkins, elk
+```
+
+`preflight` runs first every time. It checks the tools, the secrets in `.env`, the adapters and free RAM.
+The manual steps below do the same thing by hand.
+
+## Bring-up by hand (from the repo root)
 
 ```bash
 # 1. Cluster + ingress

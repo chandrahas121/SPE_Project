@@ -1,0 +1,31 @@
+# Single-node kind cluster (infra/kind/cluster.yaml). Created only if it doesn't exist; a stopped
+# cluster container is started again instead of being recreated.
+- name: List kind clusters
+  ansible.builtin.command: kind get clusters
+  register: kind_clusters
+  changed_when: false
+
+- name: Create the cluster
+  ansible.builtin.command: kind create cluster --config {{ repo_root }}/infra/kind/cluster.yaml
+  when: kind_cluster_name not in kind_clusters.stdout_lines
+  changed_when: true
+
+- name: Check whether the node container is running
+  ansible.builtin.command: >-
+    docker ps --quiet --filter name=^{{ kind_cluster_name }}-control-plane$
+  register: kind_node
+  changed_when: false
+
+- name: Start the node if it was stopped
+  ansible.builtin.command: docker start {{ kind_cluster_name }}-control-plane
+  when: kind_node.stdout == ""
+  changed_when: true
+
+- name: Wait until the node is Ready
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} wait --for=condition=Ready node --all --timeout=300s
+  changed_when: false
+  retries: 10
+  delay: 6
+  register: node_ready
+  until: node_ready.rc == 0

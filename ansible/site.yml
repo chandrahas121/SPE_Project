@@ -1,0 +1,35 @@
+# Provision the whole LoopServe platform on this laptop, in dependency order.
+#
+#   cd ansible
+#   ansible-galaxy collection install -r requirements.yml     # once
+#   ansible-playbook site.yml                                  # everything (idempotent)
+#   ansible-playbook site.yml --tags elk                       # one layer
+#   ansible-playbook site.yml --list-tags
+#
+# Each role wraps one step of infra/README.md and reads its settings from the same files the manual
+# steps use (infra/platform/*-values.yaml, infra/*/docker-compose.yml, deploy/argocd/), so the two
+# can't drift apart.
+- name: Provision the LoopServe platform
+  hosts: laptop
+  gather_facts: true
+  roles:
+    - role: preflight
+      tags: [always]
+    - role: kind_cluster
+      tags: [cluster]
+    - role: traefik
+      tags: [ingress]
+    - role: monitoring
+      tags: [monitoring]
+    - role: argo_rollouts
+      tags: [rollouts]
+    - role: metrics_server
+      tags: [hpa]
+    - role: artifacts
+      tags: [artifacts]
+    - role: argocd
+      tags: [argocd]
+    - role: jenkins
+      tags: [jenkins]
+    - role: elk
+      tags: [elk]

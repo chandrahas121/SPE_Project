@@ -1,0 +1,24 @@
+# Argo CD, then the Application that syncs deploy/ from GitHub. From here on, the app itself is
+# deployed by Git commits, not by Ansible.
+- name: Install Argo CD
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: argocd
+
+- name: Register the LoopServe Application
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} apply -n argocd
+    -f {{ repo_root }}/deploy/argocd/loopserve.yaml
+  register: app_apply
+  changed_when: "'unchanged' not in app_apply.stdout"
+
+- name: Wait until Argo CD has synced the app and it is healthy
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} -n argocd get application loopserve
+    -o jsonpath={.status.sync.status}/{.status.health.status}
+  register: app_status
+  changed_when: false
+  retries: 60
+  delay: 10
+  until: app_status.stdout == 'Synced/Healthy'

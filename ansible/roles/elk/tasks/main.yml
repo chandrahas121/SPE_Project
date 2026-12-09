@@ -1,0 +1,21 @@
+# Elasticsearch + Kibana on the host, the Filebeat DaemonSet in kind, and the Kibana dashboard.
+- name: Start Elasticsearch and Kibana
+  community.docker.docker_compose_v2:
+    project_src: "{{ repo_root }}/infra/elk"
+    services: [elasticsearch, kibana]
+    state: present
+    wait: true
+    wait_timeout: 600
+
+- name: Deploy Filebeat
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} apply -f {{ repo_root }}/infra/elk/filebeat.yaml
+  register: filebeat_apply
+  changed_when: filebeat_apply.stdout_lines | reject('search', 'unchanged') | list | length > 0
+
+- name: Import the Kibana dashboard (overwrites, so repeating it is harmless)
+  ansible.builtin.command: >-
+    docker compose --project-directory {{ repo_root }}/infra/elk run --rm kibana-setup
+  register: kibana_setup
+  changed_when: false
+  failed_when: "'LoopServe dashboard imported' not in kibana_setup.stdout"

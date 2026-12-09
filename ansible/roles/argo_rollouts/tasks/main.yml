@@ -1,0 +1,6 @@
+# The canary controller (Traefik traffic splitting) and its read-only dashboard.
+- name: Install Argo Rollouts
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: argo-rollouts

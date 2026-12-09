@@ -31,6 +31,7 @@ COPY train/ train/
 COPY data/ data/
 COPY deploy/ deploy/
 COPY infra/ infra/
+COPY ansible/ ansible/
 COPY tests/ tests/
 # Unit, fuzz, security, contract and regeneration tests (integration/slow/e2e are deselected in
 # pyproject). The floor covers loopserve/, scripts/ and the model-free parts of train/.

@@ -1,0 +1,47 @@
+# Fail fast, before changing anything, if a tool, secret or input file is missing.
+- name: Check the command-line tools
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - kind version
+    - kubectl version --client
+    - helm version --short
+    - docker version --format "{{ '{{' }}.Server.Version{{ '}}' }}"
+  changed_when: false
+
+- name: Check the Docker Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: Read .env
+  ansible.builtin.slurp:
+    src: "{{ env_file }}"
+  register: env_raw
+  no_log: true
+
+- name: Require every secret Jenkins needs in .env
+  ansible.builtin.assert:
+    that: >-
+      (env_raw.content | b64decode) is regex('(?m)^' ~ item ~ '=.+')
+    fail_msg: "{{ item }} is missing or empty in {{ env_file }}"
+    quiet: true
+  loop: "{{ required_env_keys }}"
+  no_log: false
+
+- name: Look for the trained adapters the artifact server serves
+  ansible.builtin.find:
+    paths: "{{ repo_root }}/adapters"
+    patterns: adapter.gguf
+    recurse: true
+  register: adapters
+
+- name: Warn when no adapter is present
+  ansible.builtin.debug:
+    msg: "No adapters under {{ repo_root }}/adapters: a release with adapter.version != base can't start."
+  when: adapters.matched == 0
+
+- name: Warn when free memory is low
+  ansible.builtin.debug:
+    msg: >-
+      Only {{ ansible_facts.memory_mb.nocache.free }} MB free. The full platform needs about 7 GB;
+      close heavy desktop apps first.
+  when: ansible_facts.memory_mb.nocache.free < 4000

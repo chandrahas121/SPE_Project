@@ -1,0 +1,6 @@
+# Read-only file server for the trained adapters (infra/artifacts), on the kind Docker network.
+- name: Start the artifact server
+  community.docker.docker_compose_v2:
+    project_src: "{{ repo_root }}/infra/artifacts"
+    state: present
+    wait: true

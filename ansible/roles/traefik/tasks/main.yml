@@ -1,0 +1,15 @@
+# Ingress for the kind node's ports 80/443 (published on 127.0.0.1:8088/8443).
+- name: Install Traefik
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: traefik
+
+- name: Check that Traefik answers on the ingress port
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8088/
+    status_code: [404]  # no route for a bare request: Traefik itself is answering
+  register: traefik_up
+  retries: 20
+  delay: 3
+  until: traefik_up.status == 404

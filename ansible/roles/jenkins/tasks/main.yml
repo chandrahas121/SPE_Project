@@ -1,0 +1,23 @@
+# Jenkins (JCasC) + the ngrok webhook tunnel. Secrets come from .env through the Compose environment.
+- name: Find the Docker socket's group, which the jenkins user needs to run builds
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: docker_sock
+
+- name: Build and start Jenkins and ngrok
+  community.docker.docker_compose_v2:
+    project_src: "{{ repo_root }}/infra/jenkins"
+    env_files:
+      - "{{ env_file }}"
+    build: policy
+    state: present
+  environment:
+    DOCKER_GID: "{{ docker_sock.stat.gid }}"
+
+- name: Wait until Jenkins has applied its configuration and serves the login page
+  ansible.builtin.uri:
+    url: "{{ jenkins_url }}/login"
+  register: jenkins_up
+  retries: 40
+  delay: 5
+  until: jenkins_up.status == 200

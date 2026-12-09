@@ -57,7 +57,7 @@ _StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _n
 
 CONFIG_FILES = sorted(
     p
-    for top in ("infra", "deploy")
+    for top in ("infra", "deploy", "ansible")
     for p in (REPO / top).rglob("*.y*ml")
     if "templates" not in p.parts  # Helm templates aren't YAML until rendered
 ) + [REPO / "docker-compose.yml", REPO / "docker-compose.adapter.yml"]

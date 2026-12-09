@@ -1,0 +1,6 @@
+# Prometheus + Grafana. Installed before Argo CD so the app's ServiceMonitor renders on the first sync.
+- name: Install kube-prometheus-stack
+  ansible.builtin.include_role:
+    name: helm_release
+  vars:
+    release: monitoring

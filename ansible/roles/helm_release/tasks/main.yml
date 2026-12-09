@@ -1,0 +1,27 @@
+# Shared by every Helm-based layer: add the chart's repo, then install/upgrade the release with the
+# version and values file from group_vars/all.yml. Idempotent: an unchanged release reports ok.
+#   - ansible.builtin.include_role: {name: helm_release}
+#     vars: {release: traefik}
+- name: "Add the Helm repository for {{ release }}"
+  kubernetes.core.helm_repository:
+    name: "{{ helm_releases[release].chart.split('/')[0] }}"
+    repo_url: "{{ helm_repos[helm_releases[release].chart.split('/')[0]] }}"
+
+- name: "Install or upgrade the {{ release }} release"
+  kubernetes.core.helm:
+    name: "{{ release }}"
+    chart_ref: "{{ helm_releases[release].chart }}"
+    chart_version: "{{ helm_releases[release].version }}"
+    release_namespace: "{{ helm_releases[release].namespace }}"
+    create_namespace: true
+    values_files:
+      - "{{ repo_root }}/{{ helm_releases[release].values_file }}"
+    kube_context: "{{ kube_context }}"
+    update_repo_cache: true
+    wait: true
+    wait_timeout: "{{ helm_wait_timeout | default('10m') }}"
+  # Chart archives come from GitHub release assets, which sometimes time out; retry those.
+  register: helm_result
+  retries: 3
+  delay: 15
+  until: helm_result is succeeded
