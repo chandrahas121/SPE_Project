@@ -12,6 +12,7 @@ roles (Phase 4) will wrap these same steps; until then, run them by hand in this
 | `elk/` | Elasticsearch + Kibana Compose stack, Filebeat DaemonSet, Kibana dashboard |
 | `artifacts/` | Read-only nginx that serves `./adapters` to the cluster; downloads need a token from Vault |
 | `vault/` | Vault server (Compose), its policies, and the account Vault uses to check pod tokens |
+| `mlflow/` | MLflow tracking server (Compose) and a one-shot job that logs `train/outputs/*` |
 
 ## Prerequisites
 
@@ -28,7 +29,9 @@ roles (Phase 4) will wrap these same steps; until then, run them by hand in this
   | `NGROK_AUTHTOKEN`, `NGROK_DOMAIN` | ngrok token and the account's free static domain |
   | `JENKINS_ADMIN_PASSWORD` | Random string for the Jenkins `admin` user |
 
-- About 7 GB of free RAM for everything (check with `free -h`). Close heavy desktop apps first.
+- About 7 GB of free RAM for everything (check with `free -h`). Close heavy desktop apps first: with
+  VS Code, ChatGPT and Chrome open the laptop once ran out of memory and thrashed for an hour.
+  `docker compose -f infra/elk/docker-compose.yml stop` frees ~2.4 GB if you need it.
 
 ## Bring-up with Ansible (one command)
 
@@ -87,6 +90,10 @@ kubectl apply -n argocd -f deploy/argocd/loopserve.yaml
 DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
   docker compose --env-file .env -f infra/jenkins/docker-compose.yml up -d --build
 
+# 5b. MLflow, then log the finished training runs (skips runs already logged)
+docker compose -f infra/mlflow/docker-compose.yml up -d mlflow
+docker compose -f infra/mlflow/docker-compose.yml --profile tools run --rm log-runs
+
 # 6. ELK, then Filebeat (also needs the "kind" network)
 docker compose -f infra/elk/docker-compose.yml up -d
 kubectl apply -f infra/elk/filebeat.yaml
@@ -104,6 +111,7 @@ Later pods reuse it.
 | Argo Rollouts dashboard | http://rollouts.localhost:8088 | — (read-only) |
 | Jenkins | http://localhost:8085 | `admin` / `JENKINS_ADMIN_PASSWORD` (in Vault, seeded from `.env`) |
 | Vault | http://127.0.0.1:8200/ui | root token in `.vault/init.json` (gitignored, owner-only) |
+| MLflow | http://localhost:5000 (experiment `loopserve-text2sql`) | — |
 | Argo CD | http://argocd.localhost:8088 | `admin` / `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' \| base64 -d` |
 | Grafana | http://grafana.localhost:8088 | `admin` / `kubectl -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' \| base64 -d` |
 | Prometheus | http://prometheus.localhost:8088 | — |

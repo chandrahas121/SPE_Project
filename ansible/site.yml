@@ -35,3 +35,5 @@
       tags: [jenkins]
     - role: elk
       tags: [elk]
+    - role: mlflow
+      tags: [mlflow]

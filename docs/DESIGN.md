@@ -39,12 +39,12 @@ Every request is observable by version in Kibana and Grafana.
 | Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | ✅ (webhook live since Dec 6; push → promoted through the canary in ~6 min) |
 | Change visible after refresh | ↑ | Release note in the UI and the `/api/version` header (`app_version`, `revision`) | ✅ |
 | Logs in ELK + Kibana dashboard | ↑ | JSON logs → Filebeat → Elasticsearch → Kibana dashboard | ✅ |
-| Docker Compose | ↑ | Local stack (`docker-compose.yml`) and host infra stacks (Jenkins, ELK; MLflow/MinIO later) | ✅ / 📋 (MLflow/MinIO) |
-| Ansible | ↑ / 3 | Roles that provision the whole platform | 📋 |
+| Docker Compose | ↑ | Local stack (`docker-compose.yml`) and host infra stacks (Jenkins, ELK, Vault, MLflow, artifact server) | ✅ |
+| Ansible | ↑ / 3 | `ansible/site.yml`: 12 modular, tagged roles that provision the whole platform; idempotent (changed=0 on a running platform) | ✅ |
 | Kubernetes | ↑ | kind cluster, Helm chart, Argo CD, Argo Rollouts canary | ✅ |
-| Vault, Ansible roles, HPA | 3 | Vault (Agent Injector + Jenkins plugin), modular roles, HPA on the Rollout | ✅ HPA / 📋 Vault, roles |
-| Innovation | 2 | ML-aware canary (golden-question analysis that proves it graded the canary), version-labelled telemetry, verifiable-reward self-training; signed model artifacts later | ✅ / 📋 (signing) |
-| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (training, adapters trained: 0.629 → 0.971) / 📋 (benchmarks, MLflow server, registry) |
+| Vault, Ansible roles, HPA | 3 | Vault (Jenkins via AppRole + JCasC, pods via Agent Injector + Kubernetes auth), modular roles, HPA on the Rollout | ✅ |
+| Innovation | 2 | ML-aware canary (golden-question analysis that proves it graded the canary), version-labelled telemetry, verifiable-reward self-training, model warm-up before readiness | ✅ |
+| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (adapters trained 0.629 → 0.971 and gated in the canary; MLflow lineage of both runs) / 📋 (external benchmarks) |
 
 ---
 
@@ -69,7 +69,7 @@ and every component below has a memory budget (§7.15).
 | D10 | **ELK on the host via Docker Compose**; Filebeat as a DaemonSet in kind | ELK inside k8s | Satisfies the Docker Compose requirement and keeps the ~2.5 GB Elasticsearch/Kibana outside the cluster's budget. |
 | D11 | **Ansible on the Ubuntu host** (`connection: local`, collections `community.docker` + `kubernetes.core`) | Shell scripts | Idempotent, modular roles, as the rubric asks. The control node and the target are the same laptop. |
 | D12 | **Everything on one Ubuntu laptop**, including training on its GPU | Remote GPU cluster, Windows + WSL2 | One machine, no copying artifacts around. The workload is small (0.5B model, ~350 questions). |
-| D13 | **Model artifacts in MinIO**, never in Git. Adapters are signed with Cosign | Git LFS, baked into images | Large binaries stay out of Git. Signature and sha256 are verified at pod start. |
+| D13 | **Model artifacts never in Git.** Adapters are served by a read-only file server that wants a token from Vault, and their sha256 is checked at pod start; MLflow keeps a copy with each run's lineage | MinIO, Git LFS, baked into images | Large binaries stay out of Git. The planned MinIO was dropped: its community images stopped being published in late 2025. Cosign signing was dropped with the training pipeline (the existing adapters are used as they are) |
 | D14 | **External benchmarks, evaluation only:** Spider dev + BIRD mini-dev | Also train on Spider; synthetic data only | The synthetic set measures the product domain. Public benchmarks show whether the numbers hold outside it, and they catch fine-tuning that hurts general SQL ability. Training stays small enough for the laptop. |
 | D15 | **Test pyramid with a coverage floor**, enforced in the Docker `test` stage | Ad-hoc tests | Code, data, model, infrastructure and deployment each have their own checks. Regressions fail the build, not the demo. |
 
@@ -132,8 +132,9 @@ flowchart LR
 | Traefik, Filebeat | kind | ports 80/443 of the node → 127.0.0.1:8088/8443 | ✅ |
 | Argo Rollouts (+ dashboard), metrics-server | kind | http://rollouts.localhost:8088 | ✅ |
 | Adapter file server | Host Docker Compose (`infra/artifacts`) | `http://loopserve-artifacts` on the kind network | ✅ (MinIO later) |
-| Vault | kind | ingress host | 📋 |
-| MinIO + MLflow | Host Docker Compose | `localhost:9001` (console), `localhost:5000` | 📋 |
+| Vault server | Host Docker Compose (`infra/vault`) | http://127.0.0.1:8200 (UI); `loopserve-vault:8200` on the kind network | ✅ |
+| Vault Agent Injector | kind | — | ✅ |
+| MLflow | Host Docker Compose (`infra/mlflow`) | http://localhost:5000 | ✅ |
 | Training | `docker run --gpus all loopserve-train:gpu` | — | ✅ |
 
 The host Compose stacks join the `kind` Docker network, so pods reach them by container
@@ -206,7 +207,7 @@ laptop: push to tests-scanned-pushed in ~1.5 min, then the canary takes 4.5–5 
 
 ### 3.4 Model update flow (MLOps loop)
 
-1. Run `Jenkinsfile.train` by hand, or `train.pipeline` directly, on the laptop GPU.
+1. Run `train.pipeline` on the laptop GPU (done twice on Nov 29; no retraining is planned).
 2. **Rejection sampling:** the current champion samples k=8 SQL candidates per training
    question. A candidate is kept only if its result set equals the gold result.
 3. **LoRA SFT** on gold + verified samples (prompt tokens masked).
@@ -217,10 +218,10 @@ laptop: push to tests-scanned-pushed in ~1.5 min, then the canary takes 4.5–5 
 
    Exit code 2 means the gate failed and nothing is published.
 5. **Publish:**
-   - Export the adapter to GGUF.
-   - Write `adapters/<version>/{adapter.gguf, adapter.gguf.sig, metadata.json}` to MinIO.
-   - Log params, metrics and lineage to MLflow.
-6. A **deploy commit** sets `adapter.version` in `deploy/`. The rollout uses the same
+   - Export the adapter to GGUF (`train/outputs/<version>/adapter.gguf`).
+   - Copy it to `adapters/<version>/`, which the artifact server serves to pods that hold the token from Vault.
+   - Log params, metrics, lineage and files to MLflow (`ansible-playbook site.yml --tags mlflow`).
+6. A **deploy commit** sets `adapter.version` and `adapter.sha256` in `deploy/`. The rollout uses the same
    canary, and the golden-question Job measures the adapter **as served** (quantized base
    + LoRA on CPU).
 7. If the golden accuracy drops below the threshold, the rollout aborts and stable keeps serving.
@@ -252,15 +253,14 @@ train/                rejection sampling + LoRA pipeline, training image        
 Dockerfile            base → test → runtime (multi-stage)                           ✅
 docker-compose*.yml   local stack: api + llama-server (+ adapter overlay)           ✅
 Jenkinsfile           CI/CD pipeline                                                ✅
-Jenkinsfile.train     training → gate → publish pipeline                            📋
 deploy/               GitOps source of truth, the ONLY path Argo CD watches         ✅
   charts/loopserve/   Helm chart: Rollout (canary), Services, Traefik routing,     ✅
                       AnalysisTemplates, HPA, loadgen, PVC, ServiceMonitor, Grafana dashboard
   env/local/values.yaml   image tag + adapter version (bumped by loopserve-bot)     ✅
   argocd/             Argo CD Application                                           ✅
-infra/                kind config, platform Helm values, Jenkins + ELK + artifact stacks ✅
-  kind/  platform/  jenkins/  elk/  artifacts/   (mlops/ in Phase 4)                 📋
-ansible/              playbooks + roles that provision the platform                📋
+infra/                kind config, platform Helm values, Compose stacks              ✅
+  kind/  platform/  jenkins/  elk/  artifacts/  vault/  mlflow/
+ansible/              site.yml + 12 roles that provision the platform               ✅
 docs/                 this document, runbooks, screenshots                          ✅
 ```
 
@@ -529,41 +529,48 @@ webhook in GitHub (admin rights); until then builds are started by hand.
 | Deploy (GitOps) | `scripts/bump_image_tag.py` rewrites the one `image.tag` line in `deploy/env/local/values.yaml`; commit `deploy: api <sha> [skip ci]` as `loopserve-bot` on top of the latest `main` (3 retries); push with credential `github-bot` |
 | Verify | `scripts/verify_deploy.py`: poll `/api/version` through the ingress until `app_version` = `<ver>-<sha>` (15 min limit), then a smoke query must return `status: ok` |
 
-**`Jenkinsfile.train`** 📋 (manual, parameters: `DEGRADE`, `PUBLISH`):
-1. Build `loopserve-train:gpu`.
-2. `docker run --gpus all`.
-3. Archive the reports.
-4. If the gate passes: upload to MinIO, `cosign sign-blob`, log to MLflow, and bump `adapter.version` with a bot commit.
+**`Jenkinsfile.train`: dropped.** The two adapters trained on Nov 29 are used for the demo, and this
+laptop has no GPU driver. Retraining stays a manual `train.pipeline` run (§5.8); its output is logged
+to MLflow with `python -m train.mlflow_log` and shipped by a deploy commit (§3.4).
 
-### 6.4 Secrets (Vault) 📋
+### 6.4 Secrets (Vault) ✅
 
-| Path | Consumer | Auth method |
-|---|---|---|
-| `secret/loopserve/dockerhub` | Jenkins (push) | AppRole (Jenkins Vault plugin) |
-| `secret/loopserve/github` | Jenkins (bot commits) | AppRole |
-| `secret/loopserve/minio` | Rollout init container (model fetch), training publish | Kubernetes auth (Agent Injector) / AppRole |
-| `secret/loopserve/cosign` | Training publish (sign); the public key is in a ConfigMap | AppRole |
+Vault 2.2.2 runs on the host (Compose, on the kind network) in server mode with file storage. The
+Ansible `vault` role initialises it once (one key share: a single-person laptop setup), keeps the
+unseal key and root token in a gitignored, owner-only `.vault/init.json`, and unseals it after every restart.
 
-No secret is committed. Local bootstrap values live in a gitignored `.env`, from which
-Ansible seeds Vault once.
+| Path | Holds | Consumer | Auth method | Policy |
+|---|---|---|---|---|
+| `secret/loopserve/jenkins` | Docker Hub token, GitHub bot token, webhook secret, admin password | Jenkins at start (JCasC Vault plugin, `CASC_VAULT_PATHS`) | AppRole `jenkins` (1 h tokens) | read this path only |
+| `secret/loopserve/artifacts` | bearer token of the adapter server | LoopServe pods, before `fetch-model` | Kubernetes auth: service account `loopserve`, namespace `loopserve`; Agent Injector init container (`agent-init-first`, no sidecar) | read this path only |
 
-### 6.5 Ansible roles 📋
+- Jenkins' container environment holds only the AppRole login (`VAULT_JENKINS_*`, written to `.env`
+  by the role); `casc.yaml` is unchanged, its `${...}` now resolve from Vault.
+- The artifact server gets its copy of the token from Vault at start (Ansible) and answers 401 without it.
+- The first run seeds Jenkins' secrets from `.env`; after that Vault is the source of truth.
+- Verified: the AppRole reads its 6 secrets, gets 403 on the artifact token and on writes; a pod got
+  the token from the injector before its download; without the token the server answers 401.
 
-Ansible runs on the Ubuntu host against `localhost` (`ansible_connection: local`). It uses
-`community.docker` for the Compose stacks and `kubernetes.core` (helm/k8s modules) for the cluster.
+### 6.5 Ansible roles ✅
 
-| Role | Does |
+`ansible/site.yml` runs against the laptop itself (`ansible_connection: local`). Modules that only
+need the CLI tools already installed: `kubernetes.core.helm` / `helm_repository`, `community.docker.docker_compose_v2`,
+`ansible.builtin.uri` (Vault's HTTP API) and `kubectl apply` with real changed detection.
+
+| Role (tag) | Does |
 |---|---|
-| `kind_cluster` | Creates the cluster from `infra/kind/cluster.yaml` (port mappings 80/443), joins the `kind` network |
-| `ingress` | Traefik for kind (`infra/platform/traefik-values.yaml`) |
-| `monitoring` | kube-prometheus-stack (Alertmanager off, small retention) + metrics-server; Grafana dashboards from ConfigMaps |
-| `argo` | Argo CD + Argo Rollouts; registers the `loopserve` Application |
-| `vault` | Vault (standalone) + Agent Injector; init/unseal; enables kv, AppRole, Kubernetes auth; writes policies and seeds secrets |
-| `elk` | Compose stack (Elasticsearch, Kibana); imports the Kibana dashboard; Filebeat DaemonSet |
-| `mlops` | MinIO + MLflow compose stack; buckets; seeds the base GGUF into MinIO |
-| `jenkins` | Jenkins image (plugins + JCasC) + ngrok; Vault AppRole credentials |
+| `preflight` (always) | Checks the tools, the secrets in `.env`, the adapters and free RAM before changing anything |
+| `kind_cluster` (cluster) | Creates the cluster if missing, starts a stopped node, waits until Ready |
+| `vault` (vault) | Vault server; init/unseal; KV v2, AppRole, Kubernetes auth; policies; seeds secrets; Jenkins' AppRole login; the Agent Injector |
+| `traefik` (ingress), `monitoring`, `argo_rollouts` (rollouts), `metrics_server` (hpa) | One Helm release each, via the shared `helm_release` role (version + values file from `group_vars/all.yml`, retries on slow chart downloads) |
+| `artifacts` | Adapter file server, started with its token read from Vault |
+| `argocd` | Argo CD + the `loopserve` Application; waits until Synced/Healthy |
+| `jenkins` | Jenkins (JCasC, Vault login) + ngrok; waits for the login page |
+| `elk` | Elasticsearch + Kibana, Filebeat DaemonSet, Kibana dashboard import |
+| `mlflow` | MLflow server; logs every run in `train/outputs` it doesn't have yet |
 
-`ansible-playbook site.yml` brings up everything; `--tags` brings up a single layer.
+Verified: a full run on the live platform reports **ok=63 changed=0 failed=0**; removing the artifact
+server, ELK and Filebeat and running `--tags artifacts,elk` recreated them (changed=3).
 
 ### 6.6 Versioning and provenance
 
@@ -571,7 +578,7 @@ Ansible runs on the Ubuntu host against `localhost` (`ansible_connection: local`
 |---|---|---|
 | Code / API image | git short SHA (`APP_VERSION=<semver>-<sha>`) | Image tag, `/api/version`, logs, metrics |
 | Running ReplicaSet | Rollouts pod-template hash | `revision` label on logs and metrics |
-| Adapter | `aYYYYMMDD-HHMM` + sha256 + Cosign signature | `metadata.json` (git SHA, data hashes, schema version, seed, config, metrics), MLflow, MinIO |
+| Adapter | `aYYYYMMDD-HHMM` + sha256 | `metadata.json` (git SHA, data hashes, schema version, seed, config, metrics), MLflow run (tags, params, metrics, loss curve, files), `deploy/env/local` (version + sha256 being served) |
 | Dataset / DB | sha256 per file | `data/manifest.json`, enforced by tests |
 | Base model | Q8_0 GGUF sha256 `e1a77721…` | Compose download step / init container |
 
@@ -583,11 +590,17 @@ Ansible runs on the Ubuntu host against `localhost` (`ansible_connection: local`
 | LoopServe pods (~1 GB each; 2–3 during canary/HPA) | ~2–3 GB | ~0.9 GB per pod (in the line above) |
 | Elasticsearch (heap 512 MB, limit 1.2 GB) + Kibana (V8 heap 1 GB, limit 1.4 GB) | ~2.5 GB | ~2.1 GB |
 | Jenkins + a build | ~1–2 GB | ~0.7 GB idle |
-| MinIO + MLflow | ~0.5 GB | — |
+| Vault + Agent Injector | — | ~0.15 GB |
+| MLflow (job runner off) | ~0.5 GB | ~0.45 GB (1.85 GB with MLflow 3's default background job runner) |
 
 Training (~4–6 GB) is not run while the full stack is up. In practice the desktop apps matter
 as much as the stack: with Chrome, ChatGPT and an IDE open there was too little RAM left for ELK.
 Close them before demos.
+
+On 2026-12-10, with the full platform plus VS Code, ChatGPT and Chrome open, the laptop ran out of
+memory: swap filled, the load average reached ~250, and cluster pods were killed and restarted for
+over an hour. Pausing ELK recovered it within minutes. The platform alone fits; it doesn't fit next
+to several heavy desktop apps.
 
 ---
 
@@ -600,7 +613,7 @@ Close them before demos.
 | 1.5 | Move to Ubuntu: environment setup (Docker Engine, venv; NVIDIA driver + Container Toolkit pending). **Testing pass** (§9): fill coverage gaps, fuzz and security suites, dataset-regeneration test, model-server integration test, coverage floor in CI | Nov 25 | ✅ (GPU driver 📋) |
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | ✅ Dec 4 (webhook registration 🚧: the repo owner adds it) |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | ✅ Dec 8 except the benchmark harness (📋); committed locally, not yet pushed |
-| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MinIO adapter registry + Cosign; MLflow server; `Jenkinsfile.train`; real adapters trained and gated on in-domain + external benchmarks | **Dec 6** | 📋 (adapters trained and gated in-domain on Nov 29 ✅) |
+| 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MLflow server with the trained runs | **Dec 6** | ✅ Dec 10. Dropped: `Jenkinsfile.train` and Cosign (no training; existing adapters used), MinIO (community images discontinued) |
 | 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
 
 Ordering principle: the 20-mark pipeline comes first, so the ML work can slip without
@@ -714,7 +727,21 @@ Problems the demos found (all fixed, each with a regression test):
 - **The load generator never started.** The curl image's user is named (`curl_user`), so `runAsNonRoot`
   couldn't be verified; uid 100 is now explicit.
 
-**External benchmarks** (Spider dev, BIRD mini-dev) have not been run yet; they are still planned (the harness wasn't built in Phase 3).
+**Phase 4 (2026-12-10).** Pushed through the real pipeline; the canary promoted each release.
+
+| Piece | Verified |
+|---|---|
+| Ansible | Full run on the live platform: ok=63, changed=0, failed=0. `--tags artifacts,elk` rebuilt removed layers (changed=3) |
+| Vault + Jenkins | Jenkins build 13: Docker Hub login and the bot's GitHub push used credentials Jenkins read from Vault; nothing secret in its environment |
+| Vault + pods | Revision `688b9bc76c`: `vault-agent-init` ran before `fetch-model` and rendered the token; golden 0.9667 from the canary; promoted |
+| MLflow | Both runs logged: gate result, commit `0fed276`, the training GPU, accuracy vs the champion, 24 params, all files; a rerun skips them |
+
+Found while building it (all fixed): Vault loaded its config twice when `-config` was passed on top of
+the image's own; Ansible's `.values` reached the dict method instead of the key; MLflow 3.18's background
+job runner pushed the server to 1.85 GB (off now: ~0.45 GB); two Vault existence checks would have printed
+secret data with `-v` (now `no_log`, enforced by a test).
+
+**External benchmarks** (Spider dev, BIRD mini-dev) have not been run; the harness wasn't built.
 The results table will live here and in the README, filled from the committed `benchmarks/results/` files:
 
 | Model | LoopServe test EX | Spider dev (LoopServe EX) | BIRD mini-dev (LoopServe EX) |
@@ -742,6 +769,7 @@ Every phase ships with tests at the right level, and any regression fails the bu
 | Integration | Compose stack with the real llama-server: `/readyz` is green, the golden split clears a floor (0.55; p95 < 3 s; no model errors), version headers are correct (`EXPECTED_APP_VERSION`), red-team questions against the real model | pytest `-m integration` (~25 s) | Locally ✅; Jenkins, after the image build 📋 | ✅ |
 | Model quality | Execution accuracy on test (offline gate), golden (canary), and Spider dev + BIRD mini-dev (no regression) | `loopserve.evaluation` | Training pipeline / rollout | ✅ in-domain, 📋 benchmarks |
 | Deployment | Helm render tests (image tag source, canary steps and thresholds, golden Job targets the canary revision, Traefik routing, adapter checksum required, HPA owns replicas, security contexts, llama.cpp build and model checksum consistent with Compose and training); post-deploy check on the stable host + smoke query; Rollout analysis on every release | `helm template` + pytest (`tests/test_chart.py`), Jenkins Verify stage, Argo Rollouts | Every commit / every deploy | ✅ |
+| Provisioning (Ansible) | Every role exists and has its own tag; dependency order (Vault before its consumers); chart versions match the runbook; paths exist; Jenkins' compose needs only the Vault login; modules from pinned collections; command tasks report changes honestly; tasks touching secrets set `no_log`; Vault policies read-only and scoped; MLflow memory settings; `ansible-playbook --syntax-check` where Ansible is installed. Live: full run changed=0 | pytest (`tests/test_ansible.py`), ansible-playbook | Every commit / before demos | ✅ |
 | Pipeline logic and config | Guard rules against a real git repo, tag bump, deploy check against a fake server (`tests/test_ci_scripts.py`); cross-file consistency of credential ids, image name, bumped values file vs the one Argo CD reads, kind node name, ngrok policy, pinned plugins (`tests/test_ci_config.py`); Kibana dashboard fields vs a real log line (`tests/test_kibana_dashboard.py`) | pytest | Every commit | ✅ |
 | Rollback drills (end to end) | A fault-injected release and the degraded adapter must both abort automatically within a time limit | Run by hand against kind (§8: 42 s and 63 s); scripted e2e test 📋 | On demand, before demos | ✅ manual / 📋 scripted |
 | Performance | p95 latency meets the SLO with N concurrent users; HPA adds replicas under load | Locust (or k6) | On demand | 📋 |
@@ -787,8 +815,10 @@ Every phase ships with tests at the right level, and any regression fails the bu
    (MLflow lineage: Phase 4.)
 6. **Scale:** enable loadgen and watch the HPA go to 3 replicas in Grafana ("LoopServe" dashboard). ✅
    Compare versions side by side at `stable.` / `canary.loopserve.localhost` during a canary.
-7. **Secrets and provisioning:** the Vault UI shows secrets consumed by Jenkins and pods;
-   `ansible-playbook site.yml --tags elk` rebuilds a layer.
+7. **Secrets and provisioning:** the Vault UI (http://127.0.0.1:8200) shows the two paths and policies;
+   `docker exec loopserve-jenkins env` shows no tokens; `cd ansible && ansible-playbook site.yml --tags elk`
+   rebuilds a layer, and a full run reports changed=0. ✅
+8. **Lineage:** MLflow (http://localhost:5000) compares the good and degraded runs side by side. ✅
 
 ---
 
@@ -809,4 +839,6 @@ Every phase ships with tests at the right level, and any regression fails the bu
 | Benchmark gate flaps from noise | Paired comparison on the same examples, greedy decoding, 2-point tolerance |
 | GGUF adapter incompatible with the server | Converter pinned to the server build (`b12627`); verified early (smoke adapter loads and serves) |
 | CI ↔ GitOps loop | Bot author + `[skip ci]` + path filter (D1) |
-| Secrets leak to Git | Vault + gitignored `.env`; `.gitignore` covers keys and vault passwords |
+| Secrets leak to Git | Vault + gitignored `.env` and `.vault/`; tests check the ignore rules and that Ansible tasks touching secrets set `no_log` |
+| Vault sealed after a restart | Jenkins can't start until it's unsealed; `ansible-playbook site.yml --tags vault,jenkins,artifacts` unseals and restarts them |
+| RAM exhaustion (happened 2026-12-10) | Pause ELK or close desktop apps; MLflow's job runner off; preflight warns below 4 GB free |

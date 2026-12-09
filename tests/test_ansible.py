@@ -75,7 +75,7 @@ def test_every_helm_release_is_installed_by_a_role():
 def test_paths_the_roles_use_exist():
     text = "\n".join((p.read_text()) for p in (ANSIBLE / "roles").glob("*/tasks/main.yml"))
     # gitignored local data: model files (preflight only warns) and Vault's keys (created at init)
-    local_only = {"adapters"}
+    local_only = {"adapters", "train/outputs"}  # mlflow only logs runs that exist
     for rel in re.findall(r"\{\{ repo_root \}\}/([\w./-]+)", text):
         if rel not in local_only and not rel.startswith(".vault"):
             assert (REPO / rel).exists(), rel
@@ -174,3 +174,31 @@ def test_playbook_syntax_check():
         ["ansible-playbook", "site.yml", "--syntax-check"], cwd=ANSIBLE, capture_output=True, text=True
     )
     assert res.returncode == 0, res.stderr
+
+
+# ---- MLflow --------------------------------------------------------------------------------------
+
+MLFLOW_COMPOSE = yaml.safe_load((REPO / "infra" / "mlflow" / "docker-compose.yml").read_text())
+
+
+def test_mlflow_server_stays_within_the_laptops_memory():
+    """MLflow 3's background job runner took the server to 1.85 GB; it is off and the limit holds."""
+    server = MLFLOW_COMPOSE["services"]["mlflow"]
+    assert server["environment"]["MLFLOW_SERVER_ENABLE_JOB_EXECUTION"] == "false"
+    assert "--workers=1" in server["command"]
+    assert server["mem_limit"] == "768m"
+    assert all(p.startswith("127.0.0.1:") for p in server["ports"])
+
+
+def test_mlflow_matches_the_training_image_version():
+    pinned = re.search(r"^mlflow==(\S+)$", (REPO / "train" / "requirements.txt").read_text(), re.M).group(1)
+    assert MLFLOW_COMPOSE["services"]["mlflow"]["image"] == f"ghcr.io/mlflow/mlflow:v{pinned}"
+
+
+def test_logging_existing_runs_is_idempotent():
+    job = MLFLOW_COMPOSE["services"]["log-runs"]
+    assert "--skip-existing" in job["command"][0]
+    assert job["profiles"] == ["tools"]  # never started by a plain `up`
+    assert "../../train:/app/train:ro" in job["volumes"]
+    (log_task,) = [t for t in role_tasks("mlflow") if "ansible.builtin.command" in t]
+    assert log_task["changed_when"] == "'logged as mlflow run' in log_runs.stdout"

@@ -26,8 +26,10 @@ Kibana and Grafana show each request labelled with the version that served it.
 | Observability: Prometheus/Grafana, ELK with Filebeat and a Kibana dashboard | ✅ done (Phase 2) |
 | GitHub webhook via ngrok (only the webhook path is public, signed deliveries) | ✅ live |
 | Canary releases (Argo Rollouts): golden-question gate + Prometheus SLOs, automatic rollback; HPA; Grafana dashboard | ✅ done (Phase 3) |
-| Tests: 404 unit/fuzz/security/contract/chart/pipeline/dashboard + 32 integration, 99% coverage, 95% floor in the image build | ✅ done |
-| Vault, Ansible, MLflow/MinIO, signed model artifacts | 📋 planned (Phase 4) |
+| Tests: 455 unit/fuzz/security/contract/chart/pipeline/dashboard/Ansible + 32 integration, 99% coverage, 95% floor in the image build | ✅ done |
+| Ansible: one playbook, 12 tagged roles, provisions the whole platform (idempotent) | ✅ done (Phase 4) |
+| Vault: Jenkins' secrets (AppRole) and the pods' artifact token (Agent Injector) | ✅ done (Phase 4) |
+| MLflow: lineage of both trained adapters | ✅ done (Phase 4) |
 | External benchmarks: Spider dev, BIRD mini-dev (evaluation only; results committed in `benchmarks/results/`) | 📋 planned |
 
 Results on the held-out test set (n=70), measured through the API as served (llama.cpp on CPU):
@@ -56,8 +58,9 @@ Open http://localhost:8000 and try "Which department has the most students?".
 
 ## Platform (CI/CD, Kubernetes, logs, metrics)
 
-The full delivery platform runs on the same laptop: kind with Traefik, Argo CD, Prometheus and
-Grafana, plus Jenkins and ELK in Docker Compose. Setup steps, URLs and logins are in
+The full delivery platform runs on the same laptop: kind with Traefik, Argo CD, Argo Rollouts,
+Prometheus and Grafana, plus Jenkins, ELK, Vault and MLflow in Docker Compose. One command brings it
+all up: `cd ansible && ansible-playbook site.yml`. Steps, URLs and logins are in
 [infra/README.md](infra/README.md). Once it's up:
 
 | What | Where |
@@ -68,6 +71,7 @@ Grafana, plus Jenkins and ELK in Docker Compose. Setup steps, URLs and logins ar
 | Argo CD | http://argocd.localhost:8088 |
 | Grafana / Prometheus | http://grafana.localhost:8088 / http://prometheus.localhost:8088 |
 | Kibana ("LoopServe requests" dashboard) | http://localhost:5601 |
+| Vault / MLflow | http://127.0.0.1:8200 / http://localhost:5000 |
 
 To see a change go through the pipeline, edit the release note in
 `loopserve/static/index.html`, push, and refresh the app page when the Jenkins run is green.
@@ -117,7 +121,7 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 | `train/` | Training pipeline and image |
 | `Jenkinsfile` | CI/CD pipeline: guard → test → build → scan → push → GitOps commit → verify |
 | `deploy/` | GitOps source of truth: Helm chart, per-environment values (bumped by `loopserve-bot`), Argo CD Application |
-| `infra/` | kind config, platform Helm values, Jenkins and ELK Compose stacks, runbook |
+| `infra/` | kind config, platform Helm values, Compose stacks (Jenkins, ELK, Vault, MLflow, artifact server), runbook |
+| `ansible/` | `site.yml` and the roles that provision the whole platform |
 | `docs/` | Design document, project guide |
 
-`ansible/` (platform provisioning) is added in Phase 4.

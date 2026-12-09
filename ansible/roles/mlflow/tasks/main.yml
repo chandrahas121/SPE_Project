@@ -1,0 +1,23 @@
+# MLflow tracking server (infra/mlflow) and the lineage of the trained adapters in train/outputs.
+- name: Start the MLflow server
+  community.docker.docker_compose_v2:
+    project_src: "{{ repo_root }}/infra/mlflow"
+    services: [mlflow]
+    state: present
+    wait: true
+    wait_timeout: 300
+
+- name: Find the finished training runs
+  ansible.builtin.find:
+    paths: "{{ repo_root }}/train/outputs"
+    patterns: metadata.json
+    recurse: true
+    depth: 2
+  register: finished_runs
+
+- name: Log runs MLflow doesn't have yet (a rerun skips them)
+  ansible.builtin.command: >-
+    docker compose --project-directory {{ repo_root }}/infra/mlflow --profile tools run --rm log-runs
+  register: log_runs
+  when: finished_runs.matched > 0
+  changed_when: "'logged as mlflow run' in log_runs.stdout"

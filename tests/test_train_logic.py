@@ -18,7 +18,8 @@ import pytest
 import yaml
 
 from train import sample_candidates as sc
-from train.mlflow_log import PROVENANCE_KEYS, flatten, log_run
+from train.mlflow_log import PROVENANCE_KEYS, already_logged, flatten, log_run
+from train.mlflow_log import main as mlflow_main
 from train.versioning import adapter_version
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -219,6 +220,17 @@ class FakeMlflow(types.ModuleType):
     def log_artifacts(self, path, artifact_path):
         self.artifacts.append(artifact_path + "/")
 
+    # lookups used by --skip-existing: logged versions live in self.logged
+    logged: set = set()
+    has_experiment = True
+
+    def get_experiment_by_name(self, name):
+        return types.SimpleNamespace(experiment_id="1") if self.has_experiment else None
+
+    def search_runs(self, experiment_ids, filter_string, max_results):
+        version = filter_string.split("= '")[1].rstrip("'")
+        return ["run"] if version in self.logged else []
+
 
 def test_log_run_records_params_tags_metrics_and_artifacts(tmp_path, monkeypatch):
     meta = {
@@ -259,6 +271,40 @@ def test_log_run_honours_experiment_override(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "mlflow", fake)
     log_run(tmp_path, experiment="ablation")
     assert fake.experiment == "ablation" and fake.tags["loopserve.gate"] == "passed"
+
+
+def _run_dir(root: Path, version: str) -> Path:
+    d = root / version
+    d.mkdir()
+    meta = {"adapter_version": version, "training_config": {}, "gate": {"passed": True}, "metrics": {}}
+    (d / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    return d
+
+
+def test_cli_skip_existing_logs_only_new_versions(tmp_path, monkeypatch, capsys):
+    fake = FakeMlflow()
+    fake.logged = {"a1"}
+    monkeypatch.setitem(sys.modules, "mlflow", fake)
+    runs = [_run_dir(tmp_path, "a1"), _run_dir(tmp_path, "a2")]
+    assert mlflow_main(["--skip-existing", *map(str, runs)]) == 0
+    out = capsys.readouterr().out
+    assert "a1: already in MLflow, skipped" in out and "a2: logged as mlflow run run-123" in out
+    assert fake.run_name == "a2"
+
+
+def test_cli_without_skip_logs_every_run(tmp_path, monkeypatch, capsys):
+    fake = FakeMlflow()
+    fake.logged = {"a1"}
+    monkeypatch.setitem(sys.modules, "mlflow", fake)
+    assert mlflow_main([str(_run_dir(tmp_path, "a1"))]) == 0
+    assert "a1: logged" in capsys.readouterr().out
+
+
+def test_nothing_is_logged_yet_when_the_experiment_is_new(monkeypatch):
+    fake = FakeMlflow()
+    fake.has_experiment = False
+    monkeypatch.setitem(sys.modules, "mlflow", fake)
+    assert already_logged("a1") is False
 
 
 # ---- committed training config ------------------------------------------------------------

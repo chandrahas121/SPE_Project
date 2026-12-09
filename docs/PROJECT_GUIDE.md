@@ -28,8 +28,9 @@ version that served it.
 
 **Status in one line:** Part 1 is finished and well tested, and the fine-tuned model (97.1%) now
 serves production. Part 2 works end to end: a push is tested, built, released through a canary and
-rolled back automatically if it's bad (Phases 2–3). Still to come: Vault, Ansible and MLflow (Phase 4),
-and the Spider/BIRD benchmarks.
+rolled back automatically if it's bad (Phases 2–3). One Ansible command builds the whole platform,
+secrets live in Vault, and MLflow records how each model was made (Phase 4). Not done: the Spider/BIRD
+benchmarks.
 
 ---
 
@@ -51,6 +52,7 @@ and the Spider/BIRD benchmarks.
 | 1.5 | Moved to Ubuntu. Testing pass: fuzz, security, contract, regeneration and integration tests; 95% coverage floor. The pass found and fixed 4 real bugs | `test(...)`, `fix(safety)`, `fix(api)`, `fix(train)` |
 | Nov 29 | First real adapters trained on the GPU: a good one (97.1%) and a deliberately bad one for the rollback demo | `fix(train): use batch size 2 …`, `docs: add results from the first trained adapters` |
 | 2 | kind + Traefik → Helm chart → Jenkins with JCasC + ngrok → Jenkinsfile and its helper scripts → Argo CD → first pipeline runs → Prometheus/Grafana → ELK + Kibana dashboard | `build(k8s): …` … `feat(elk): add the LoopServe Kibana dashboard as code` |
+| 4 | Ansible roles for every layer → Vault (Jenkins via AppRole, pods via the injector, token-gated artifact server) → MLflow with both trained runs | `feat(ansible): …`, `feat(vault): …`, `feat(mlflow): …` |
 | 3 | Argo Rollouts + metrics-server → adapter file server → evaluation checks which revision answered → model warm-up → canary chart (golden + SLO analysis, HPA, Grafana dashboard) → Jenkins verifies the stable host → serve the fine-tuned adapter | `build(k8s): add Argo Rollouts …` … `deploy: serve the fine-tuned adapter …` |
 
 Run `git log --oneline` to see every commit in order. Commits by `loopserve-bot` are Jenkins'
@@ -231,10 +233,23 @@ only if it scores well on the test set.
 | [platform/](../infra/platform/) | Helm settings for Traefik (ingress), Argo CD and Prometheus/Grafana, trimmed to fit 15 GB of RAM |
 | **[jenkins/](../infra/jenkins/)** | Jenkins as code: `Dockerfile` (Jenkins + Docker CLI + 76 pinned plugins), `casc.yaml` (users, credentials and the pipeline job, all from YAML), `docker-compose.yml` (Jenkins on 8085 + the ngrok tunnel), `ngrok-policy.yml` (only the webhook path is public) |
 | **[elk/](../infra/elk/)** | `docker-compose.yml` (Elasticsearch + Kibana, plus a one-shot job that imports the dashboard), `filebeat.yaml` (the log shipper running in kind), `kibana/loopserve-dashboard.ndjson` (generated dashboard) |
-| [artifacts/](../infra/artifacts/) | A read-only file server for the trained adapters; pods download from it and check the checksum (MinIO replaces it in Phase 4) |
+| [artifacts/](../infra/artifacts/) | A read-only file server for the trained adapters; pods download with a token from Vault and check the checksum |
+| **[vault/](../infra/vault/)** | **Vault**: the server, two read-only policies (Jenkins, pods), and the account Vault uses to check pod identities |
+| [mlflow/](../infra/mlflow/) | **MLflow** server plus a job that records the finished training runs |
 
-Secrets (Docker Hub token, GitHub token, ngrok token, passwords) live only in the gitignored
-`.env` file in the repo root. Jenkins reads them from there; nothing secret is committed.
+### 📁 `ansible/`: the whole platform in one command
+
+| File | What it does |
+|---|---|
+| **[site.yml](../ansible/site.yml)** | The playbook: runs the roles in order. `ansible-playbook site.yml` builds everything; `--tags elk` just one layer. Running it again changes nothing (idempotent) |
+| [group_vars/all.yml](../ansible/group_vars/all.yml) | Chart versions, values files, the secrets `.env` must have |
+| [roles/](../ansible/roles/) | One role per layer: preflight, kind_cluster, vault, traefik, monitoring, argo_rollouts, metrics_server, artifacts, argocd, jenkins, elk, mlflow, plus a shared helm_release |
+| **[roles/vault/](../ansible/roles/vault/tasks/main.yml)** | Starts Vault, initialises and unseals it, sets up the secrets, policies, Jenkins' AppRole and Kubernetes auth for pods |
+
+Secrets: the Docker Hub token, GitHub token and passwords live in **Vault**. Jenkins logs in to Vault
+with an AppRole and reads them at start; pods get the artifact server's token from Vault's injector.
+The gitignored `.env` only seeds Vault the first time and holds Jenkins' Vault login. Vault's unseal key
+is in the gitignored `.vault/` folder. Nothing secret is committed.
 
 ### 📁 `tests/`: proof that it works (404 default tests + 32 integration, 99% coverage)
 
@@ -258,6 +273,7 @@ Secrets (Docker Hub token, GitHub token, ngrok token, passwords) live only in th
 | [test_ci_config.py](../tests/test_ci_config.py) | Names agree across files (credential ids, image name, the bumped values file vs the one Argo CD reads, kind node name), no secrets in JCasC, Jenkins and the tunnel locked down, no duplicate YAML keys |
 | [test_kibana_dashboard.py](../tests/test_kibana_dashboard.py) | Every field the dashboard charts is one the API really logs; the committed dashboard file is up to date |
 | [test_grafana_dashboard.py](../tests/test_grafana_dashboard.py) | Every metric the Grafana dashboard queries exists; its SLO lines match the canary thresholds |
+| [test_ansible.py](../tests/test_ansible.py) | Roles exist and run in the right order, versions match the runbook, secrets are never logged, Vault policies are read-only, Jenkins gets no secret in its environment |
 | [conftest.py](../tests/conftest.py) | Shared fixtures and the Hypothesis profiles |
 
 ### 📁 `docs/`
@@ -351,20 +367,19 @@ model slots made latency look bad, and the first latency limit was too strict. A
 | **Golden questions** | 30 fixed test questions with known answers, asked to every new version before it gets more traffic |
 | **SLO** | Service-level objective: a promise like "≤ 5% errors, 95% of answers within 5 s" |
 | **HPA** | Horizontal Pod Autoscaler: adds pods when CPU is busy, removes them when it's quiet |
+| **Ansible** | Runs a list of setup steps (roles) on a machine; running it again only fixes what's missing |
+| **Vault** | A locked safe for secrets; each program gets its own key that opens only its own drawer |
+| **AppRole / Kubernetes auth** | How a program proves who it is to Vault: Jenkins with an ID + secret, a pod with its service account |
+| **MLflow** | A logbook of model training runs: settings, data versions, scores and the files produced |
 
 ---
 
 ## 8. What to do next
 
-**Phase 3 status:** built and tested locally, **not pushed yet** (your review first). When you push:
-1. Jenkins builds the new image, and the bot bumps the tag.
-2. Turn Argo CD's auto-sync back on (it was paused for local testing):
-   `kubectl -n argocd patch application loopserve --type merge -p '{"spec":{"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}'`
-3. Argo CD then releases the new image through the canary, and Jenkins' Verify stage passes once it's promoted.
+**Phases 2–4 are done and live.** What's left:
+- **Phase 5:** the report, screenshots, and a demo rehearsal (the demo script is in DESIGN.md §10).
+- **Optional:** the Spider/BIRD benchmarks (big downloads, hours of CPU); a full teardown + rebuild
+  with Ansible as a final proof (about 30 minutes of downtime).
 
-**Not done in Phase 3:** the Spider/BIRD benchmark harness (large downloads, hours of CPU time).
-
-**Phase 4 (was due Dec 6):** Vault for the secrets now in `.env`, modular Ansible roles that run the
-`infra/README.md` steps, MinIO (or similar) + MLflow, and training as a Jenkins pipeline.
-
-**Phase 5:** Report, screenshots, demo rehearsal.
+**Before a demo:** close heavy desktop apps (the platform needs ~7 GB). After a laptop restart, Vault
+starts sealed: `cd ansible && ansible-playbook site.yml` unseals it and brings everything else back.

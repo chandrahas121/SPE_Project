@@ -1,0 +1,68 @@
+# MLflow tracking server: the lineage of every trained adapter (config, data hashes, metrics, loss
+# curve, the adapter files themselves).
+#
+#   docker compose -f infra/mlflow/docker-compose.yml up -d
+#   docker compose -f infra/mlflow/docker-compose.yml run --rm log-runs   # log train/outputs/* once
+#
+# UI: http://localhost:5000 (experiment "loopserve-text2sql"). Runs are stored in SQLite and the
+# artifacts in a volume; the server proxies artifact uploads and downloads (--serve-artifacts).
+name: loopserve-mlflow
+
+x-mlflow-image: &mlflow-image ghcr.io/mlflow/mlflow:v3.18.0
+
+services:
+  mlflow:
+    image: *mlflow-image
+    container_name: loopserve-mlflow
+    restart: unless-stopped
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+      - --workers=1  # one user on a laptop
+      # Host headers this server answers to: the laptop and the other containers on its networks.
+      - --allowed-hosts=localhost:5000,127.0.0.1:5000,mlflow:5000,loopserve-mlflow:5000
+    environment:
+      # The background job runner (used by MLflow's GenAI features, not by us) took the server to
+      # 1.85 GB and got it killed at the memory limit; without it the server uses ~370 MB.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+    volumes:
+      - mlflow-data:/mlflow
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      - default
+      - kind
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
+
+  # One-shot: log every finished run in train/outputs that MLflow doesn't have yet (idempotent).
+  log-runs:
+    image: *mlflow-image
+    profiles: [tools]
+    working_dir: /app
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["python -m train.mlflow_log --skip-existing train/outputs/*/"]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - ../../train:/app/train:ro
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+networks:
+  kind:
+    external: true
+
+volumes:
+  mlflow-data:
