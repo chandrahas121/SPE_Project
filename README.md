@@ -56,6 +56,18 @@ docker compose up -d --build        # api on http://localhost:8000, llama-server
 
 Open http://localhost:8000 and try "Which department has the most students?".
 
+## Minimum specs
+
+The full platform runs on one laptop; this is what it was built and measured on.
+
+| | Minimum | Notes |
+|---|---|---|
+| CPU | 4 cores | The model runs on CPU (llama.cpp, 4 threads per pod) |
+| RAM | 16 GB, with ~8 GB free for the stack | Measured: kind cluster with one app pod ~3.2 GB, Elasticsearch + Kibana ~2.0 GB, Jenkins ~0.6 GB, MLflow ~0.45 GB, Vault/ngrok/artifact server ~0.1 GB. Each extra pod during a canary or HPA scale-out adds ~0.9 GB |
+| Disk | ~25 GB free | Images, the kind node, Jenkins home, Elasticsearch data |
+| OS and tools | Linux with Docker Engine; kind, kubectl, Helm, Ansible | `ansible-playbook site.yml` checks the tools and free RAM first |
+| GPU | Only to retrain | Serving doesn't use it; the two trained adapters are reused |
+
 ## Platform (CI/CD, Kubernetes, logs, metrics)
 
 The full delivery platform runs on the same laptop: kind with Traefik, Argo CD, Argo Rollouts,
@@ -123,5 +135,5 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 | `deploy/` | GitOps source of truth: Helm chart, per-environment values (bumped by `loopserve-bot`), Argo CD Application |
 | `infra/` | kind config, platform Helm values, Compose stacks (Jenkins, ELK, Vault, MLflow, artifact server), runbook |
 | `ansible/` | `site.yml` and the roles that provision the whole platform |
-| `docs/` | Design document, project guide |
+| `docs/` | Design document, project guide, demo runbook (`DEMO.md`), report and contribution statement (`report/`, built to PDF with `docs/report/build.sh`) |
 

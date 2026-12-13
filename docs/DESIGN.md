@@ -24,7 +24,7 @@ Every request is observable by version in Kibana and Grafana.
 | A real workload worth operating | An LLM inference service with measurable quality (execution accuracy), latency, and safety outcomes |
 | Push-to-production in one loop | A GitHub webhook triggers Jenkins: test → build → scan → push → bump the image tag in `deploy/` → Argo CD sync → canary |
 | Unsafe releases never reach all users | Argo Rollouts canary gated by Prometheus SLOs **and** a golden-question accuracy Job, with automatic rollback |
-| Model updates ship like code | Training → offline gate → signed adapter in MinIO → deploy-commit → the same canary |
+| Model updates ship like code | Training → offline gate → adapter on the token-protected artifact server (sha256 pinned) → deploy-commit → the same canary |
 | Everything reproducible | Pinned images and dependencies, a deterministic dataset with hashes, JCasC for Jenkins, Ansible for the platform |
 
 **Out of scope:**
@@ -32,10 +32,28 @@ Every request is observable by version in Kibana and Grafana.
 - GPU inference. Serving is CPU llama.cpp; the laptop GPU is used only for training.
 - Arbitrary user databases. The schema is fixed and versioned.
 
-### 1.1 Grading map (CSE 816)
+### 1.1 Grading map (CSE 816 capstone rubric, 25 marks)
 
-| Rubric item | Marks | LoopServe component | Status |
+From `SPE_Capstone_Project.docx` §8. The rubric is tool-agnostic: each stage must be present, automated and sound,
+and **the pipeline must genuinely run during the viva** (recordings alone don't earn the deployment and
+observability marks).
+
+| Criterion | Marks | LoopServe evidence | Status |
 |---|---|---|---|
+| Proposal & architecture design | 3 | This document (HLD §3, LLD §5–6); report with architecture diagram (`docs/report/`) | ✅ |
+| Version control & team collaboration | 2 | GitHub, conventional commits; both members commit under their own accounts (app/ML vs platform) | ✅ |
+| CI/CD pipeline (automated build/test/deploy) | 4 | Webhook → Jenkins (JCasC): guard → tests in the image build → Trivy → Docker Hub → GitOps commit → Argo CD → verify | ✅ |
+| Containerization & Kubernetes orchestration | 5 | Multi-stage Docker image, Compose stacks, kind, Helm chart, Argo Rollouts canary, HPA, Traefik | ✅ |
+| Configuration management / IaC | 2 | `ansible/site.yml` (12 tagged, idempotent roles), Helm, JCasC | ✅ |
+| Monitoring & observability | 3 | Prometheus + Grafana (SLO/canary dashboard), ELK + Filebeat + Kibana dashboard, version labels on every signal | ✅ |
+| Cutting-edge extension (≥ 1 required) | 4 | Argo CD GitOps + Argo Rollouts canary with an answer-quality gate; HashiCorp Vault; MLflow lineage; Trivy gate | ✅ |
+| Report, live demo & individual viva | 2 | Report + contribution statement (`docs/report/`, PDFs built into `reports/`); demo runbook `docs/DEMO.md` | 🚧 Phase 5 |
+
+Other requirements from the brief: laptop-only on a local cluster ✅; minimum specs documented (README) ✅;
+a screen-recorded backup of a full pipeline run (📋, recorded by the team); signed contribution statement
+(📋, drafted in `docs/report/CONTRIBUTIONS.md`, to be signed).
+
+---|---|---|---|
 | Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | ✅ (webhook live since Dec 6; push → promoted through the canary in ~6 min) |
 | Change visible after refresh | ↑ | Release note in the UI and the `/api/version` header (`app_version`, `revision`) | ✅ |
 | Logs in ELK + Kibana dashboard | ↑ | JSON logs → Filebeat → Elasticsearch → Kibana dashboard | ✅ |
@@ -90,7 +108,7 @@ flowchart LR
     argocd[Argo CD] -->|sync deploy/| rollout
     subgraph rollout[Rollout: loopserve]
       direction TB
-      init[init: fetch base model + adapter<br/>sha256 + cosign verify] --> api[api: FastAPI<br/>guard + executor]
+      init[init: vault-agent token, then fetch adapter<br/>sha256 verify] --> api[api: FastAPI<br/>guard + executor]
       api <-->|/v1/chat/completions| llm[llama-server sidecar<br/>Qwen 0.5B + LoRA]
     end
     ingress[Traefik ingress<br/>canary weights] --> rollout
@@ -108,15 +126,15 @@ flowchart LR
 
   subgraph host[Host Docker Compose]
     es[Elasticsearch] --> kibana[Kibana]
-    minio[(MinIO<br/>models + adapters)]
-    mlflow[MLflow] --> minio
+    artifacts[(Artifact server<br/>adapters, token from Vault)]
+    mlflow[MLflow<br/>run lineage]
   end
-  init -->|download| minio
+  init -->|download| artifacts
 
   subgraph train[Training on the laptop GPU]
     pipeline[train.pipeline<br/>sample → verify → LoRA → gate → GGUF]
   end
-  pipeline -->|adapter + metadata + sig| minio
+  pipeline -->|adapter + metadata| artifacts
   pipeline -->|params, metrics, lineage| mlflow
 ```
 
@@ -131,7 +149,7 @@ flowchart LR
 | Prometheus, Grafana | kind | http://prometheus.localhost:8088, http://grafana.localhost:8088 | ✅ |
 | Traefik, Filebeat | kind | ports 80/443 of the node → 127.0.0.1:8088/8443 | ✅ |
 | Argo Rollouts (+ dashboard), metrics-server | kind | http://rollouts.localhost:8088 | ✅ |
-| Adapter file server | Host Docker Compose (`infra/artifacts`) | `http://loopserve-artifacts` on the kind network | ✅ (MinIO later) |
+| Adapter file server | Host Docker Compose (`infra/artifacts`) | `http://loopserve-artifacts` on the kind network | ✅ |
 | Vault server | Host Docker Compose (`infra/vault`) | http://127.0.0.1:8200 (UI); `loopserve-vault:8200` on the kind network | ✅ |
 | Vault Agent Injector | kind | — | ✅ |
 | MLflow | Host Docker Compose (`infra/mlflow`) | http://localhost:5000 | ✅ |
@@ -500,7 +518,7 @@ It exits with code 1 if a threshold fails. The same CLI is used in four places:
 | `ConfigMap loopserve-grafana-dashboard` | Label `grafana_dashboard: "1"`; JSON generated by `scripts/grafana_dashboard.py` |
 | `Deployment loopserve-loadgen` (off by default) | curl loop through Traefik with the weighted host, so the canary gets its share and the HPA has load |
 
-Still planned 📋: MinIO + Cosign for model artifacts and Vault-injected credentials (Phase 4).
+Vault-injected credentials landed in Phase 4 (the `vault.*` values); MinIO and Cosign were dropped (§2, D13).
 
 ### 6.3 Jenkins pipelines
 
@@ -614,9 +632,9 @@ to several heavy desktop apps.
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | ✅ Dec 4 (webhook registration 🚧: the repo owner adds it) |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | ✅ Dec 8 except the benchmark harness (📋); committed locally, not yet pushed |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MLflow server with the trained runs | **Dec 6** | ✅ Dec 10. Dropped: `Jenkinsfile.train` and Cosign (no training; existing adapters used), MinIO (community images discontinued) |
-| 5 | Report, screenshots, demo rehearsal | Dec 7+ | 📋 |
+| 5 | Report (4–6 pages) + contribution statement, demo runbook, screenshots, demo rehearsal, backup recording | Dec 7+ | 🚧 report, statement and runbook written Dec 13 |
 
-Ordering principle: the 20-mark pipeline comes first, so the ML work can slip without
+Ordering principle: the delivery pipeline (most of the rubric) comes first, so the ML work can slip without
 putting the core marks at risk.
 
 ---
@@ -667,7 +685,7 @@ under 1 min.
 - **Integration:** the full `-m integration` suite (32 tests, including the attack questions) passes
   with the trained adapter served.
 - **Where the files are:** adapters live in `train/outputs/<version>/` and `adapters/<version>/`, both
-  gitignored. They move to the MinIO registry in Phase 4.
+  gitignored. The artifact server serves `adapters/`, and MLflow keeps a copy with each run (Phase 4).
 - **Memory fix:** the first full run ran out of GPU memory at batch 4, so training uses batch 2 × gradient
   accumulation 8 (still 16 per step).
 
@@ -799,6 +817,8 @@ Every phase ships with tests at the right level, and any regression fails the bu
 ---
 
 ## 10. Demo script
+
+The full runbook (preparation, timings, fallbacks, recording, viva questions) is [DEMO.md](DEMO.md).
 
 1. **Code change:** edit the release note in `loopserve/static/index.html` and push. Then:
    - The Jenkins run goes green.

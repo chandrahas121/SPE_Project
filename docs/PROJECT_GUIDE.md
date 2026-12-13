@@ -283,11 +283,11 @@ is in the gitignored `.vault/` folder. Nothing secret is committed.
 | **[DESIGN.md](DESIGN.md)** | The full plan: goals, the 15 key decisions and why, architecture diagrams, API spec, safety layers, Kubernetes, Jenkins, Vault and Ansible designs, budget, milestones, results, testing strategy, demo script, risks |
 | PROJECT_GUIDE.md | This file |
 
-### 📁 Not built yet (planned)
+### 📁 Not built (dropped or optional)
 
-`ansible/` (roles that set up the whole platform, Phase 4), `infra/mlops/` (MinIO + MLflow,
-Phase 4), `Jenkinsfile.train` (training as a pipeline, Phase 4) and `benchmarks/` (Spider and
-BIRD evaluation, Phase 3).
+`Jenkinsfile.train` (training as a pipeline; dropped, the two trained adapters are used), MinIO
+(dropped, its community images were discontinued; the artifact server does the job) and `benchmarks/`
+(Spider and BIRD evaluation; optional, not done).
 
 ---
 

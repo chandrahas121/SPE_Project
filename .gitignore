@@ -32,8 +32,10 @@ benchmarks/data/
 *.key
 ansible/**/vault_pass*
 
-# Course/reference PDFs are not part of the project source
+# Course/reference documents (PDFs, the brief) are not part of the project source
 *.pdf
+*.docx
+.~lock.*#
 
 # Local working notes
 /CLAUDE.md
