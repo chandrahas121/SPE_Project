@@ -55,8 +55,7 @@ Prometheus and Grafana. Credentials live in HashiCorp Vault, one Ansible playboo
 builds the whole platform, and a Horizontal Pod Autoscaler scales the service.
 
 Because the deployed artefact is a model, the canary checks \emph{answer quality} as well as health, and
-it rolls back a worse model automatically. We verified the whole chain end to end on 15 December 2026:
-a pushed change was live for every user 5 minutes 7 seconds later, a faulty release was rolled back in
+it rolls back a worse model automatically. We verified the whole chain end to end, a pushed change was live for every user 5 minutes 7 seconds later, a faulty release was rolled back in
 42 seconds, and all 582 requests sent during two full updates succeeded, so updates cause no downtime.
 \end{abstract}
 
@@ -73,7 +72,7 @@ which version of the service answered.
 
 \subsection{Why this domain}
 
-The guidelines reward projects that target a specific domain instead of a generic web application. We
+We
 chose \textbf{MLOps}, because a machine-learning service makes the usual DevOps problems harder in
 instructive ways.
 \begin{itemize}
@@ -87,8 +86,6 @@ instructive ways.
 
 \subsection{Objectives}
 
-The guidelines list three mandatory functionalities and several encouraged advanced features. Our
-objectives map directly onto them.
 \begin{enumerate}
 \item An incremental push to GitHub must trigger Jenkins to fetch and build the code, run the
   automated tests, push the Docker image to Docker Hub, and deploy it to Kubernetes.
@@ -100,8 +97,7 @@ objectives map directly onto them.
   training-to-serving lifecycle.
 \end{enumerate}
 
-Everything runs on one laptop: a \code{kind} Kubernetes cluster plus a few Docker Compose stacks. No
-paid cloud service is needed.
+Everything runs on one laptop: a \code{kind} Kubernetes cluster plus a few Docker Compose stacks.
 
 \section{Architecture}
 
@@ -605,7 +601,7 @@ There are 455 tests in the default suite. Coverage is 99\%, and the image build 
 Rollbacks are tested end to end against the cluster, as Sections~\ref{sec:canary} and~\ref{sec:zdt}
 describe.
 
-\section{Verified end to end (15 December 2026)}\label{sec:verified}
+\section{Verified end to end}\label{sec:verified}
 
 After a cold start of the whole platform with one \code{ansible-playbook site.yml}, we checked every
 requirement on the running system.
@@ -693,13 +689,13 @@ roll back; and show Vault, the Ansible roles and the HPA.
 
 \section{Conclusion}
 
-LoopServe meets every mandatory functionality in the guidelines: a push to GitHub triggers Jenkins to
-build, test, push to Docker Hub and deploy to Kubernetes; a browser refresh shows the change; and
-application logs flow through Filebeat into Elasticsearch and a Kibana dashboard.
-It also uses every encouraged advanced feature: Vault for credentials, a modular Ansible playbook built
-from roles, Horizontal Pod Autoscaling, and live updates that dropped none of 582 requests. Its
-innovation is a canary that measures what matters for a machine-learning service, the quality of its
-answers, and rolls back automatically when that quality drops. We checked all of it on the running
-system, not just on paper.
+LoopServe shows that a small language model can be delivered with the same discipline as any other
+production service. A push to GitHub is tested, scanned, packaged and published by Jenkins, and Argo CD
+releases it to Kubernetes, so a change reaches users within minutes without a manual step. Each
+log line and metric names the version that produced it, so any request can be traced from Kibana or
+Grafana back to a commit. Credentials stay in Vault, one Ansible playbook rebuilds the whole platform,
+the autoscaler absorbs load, and updates replace the running version without dropping a request. The central idea is a canary that measures what matters for a
+machine-learning service, the quality of its answers, and rolls back automatically when that quality
+drops. Every result in this report was measured on the running system.
 
 \end{document}
