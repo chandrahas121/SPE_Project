@@ -12,3 +12,5 @@ adapter:
 # The pods get the artifact server's token from Vault (Agent Injector, Kubernetes auth).
 vault:
   enabled: true
+app:
+  faultErrorRate: "0.5"
