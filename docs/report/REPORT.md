@@ -47,7 +47,7 @@ its sha256 before the model starts.
 
 | Stage | Tool | Why this tool |
 |---|---|---|
-| Source control | Git + GitHub | Course default. Trunk-based on `main`, conventional commits; both members committed (§9). |
+| Source control | Git + GitHub | Course default. Trunk-based on `main`, conventional commits; both members committed (§10). |
 | CI | Jenkins 2.580.3, configured as code (JCasC, 77 pinned plugins) | Course default. JCasC means a rebuilt Jenkins comes back identical, with no setup wizard. |
 | Build & containerize | Docker multi-stage build | The `test` stage runs ruff, 455 tests and a 95% coverage floor *inside the build*, so an image cannot exist for failing code. The runtime stage is slim and runs as non-root. |
 | Security scan | Trivy 0.76 | Blocks the build on fixable CRITICAL CVEs and reports HIGH ones. |
@@ -88,7 +88,8 @@ fails below 60% execution accuracy. We found that the Job was grading the stable
 points the canary Service at new pods only once they are ready, and the Job had started before
 that. The Job now waits for the canary's revision, and it fails if any answer comes from another
 revision. A second AnalysisRun checks Prometheus SLOs (model-error ratio ≤ 5%, p95 latency < 5 s)
-on weighted traffic.
+on weighted traffic. That check needs real traffic: with no requests it passes by default, so
+demos run the in-cluster load generator.
 
 | Release tested through the canary | Golden accuracy | Outcome |
 |---|---|---|
@@ -182,7 +183,33 @@ silently drop settings.
 - **Tooling churn.** ingress-nginx was retired (we used Traefik). MinIO stopped publishing
   community images, so a token-protected nginx artifact server holds the adapters instead.
 
-## 9. Running it, and minimum specs
+## 9. Verified end to end (15 December 2026)
+
+After a cold start of the whole platform with one `ansible-playbook site.yml`, we pushed a UI change
+and watched it go through.
+
+- **Push to live.** The GitHub webhook started Jenkins build 17 within 8 s, and every stage passed:
+  455 tests, Trivy found 0 CRITICAL, and the image was pushed. The bot's deploy commit synced, and the
+  golden Job scored the canary 1.0, with all 30 answers coming from the canary revision. Jenkins
+  confirmed the new version on the stable host. Push to live for every user took **5 min 7 s**.
+- **Rollback.** A release with 50% injected model errors scored 0.4 on the golden Job. The rollout
+  **aborted 42 s** after it was applied, and every user request stayed on the previous version.
+- **Scaling.** The golden Job's burst pushed CPU to 103% of the 70% target, and the HPA scaled from 1
+  to 3 pods.
+
+<div class="shots">
+
+![Jenkins build 17: every stage green, started by the GitHub push.](screenshots/jenkins.jpg)
+
+![Argo Rollouts: the canary steps, with the new revision promoted.](screenshots/rollouts.jpg)
+
+![Grafana: traffic and p95 latency by version. The error spike is the injected bad release.](screenshots/grafana.jpg)
+
+![Kibana: requests by status and by version and revision; unsafe SQL blocked.](screenshots/kibana.jpg)
+
+</div>
+
+## 10. Running it, and minimum specs
 
 **Minimum specs:**
 

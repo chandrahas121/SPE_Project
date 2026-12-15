@@ -632,7 +632,7 @@ to several heavy desktop apps.
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | ✅ Dec 4 (webhook registration 🚧: the repo owner adds it) |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | ✅ Dec 8 except the benchmark harness (📋); committed locally, not yet pushed |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MLflow server with the trained runs | **Dec 6** | ✅ Dec 10. Dropped: `Jenkinsfile.train` and Cosign (no training; existing adapters used), MinIO (community images discontinued) |
-| 5 | Report (4–6 pages) + contribution statement, demo runbook, screenshots, demo rehearsal, backup recording | Dec 7+ | 🚧 report, statement and runbook written Dec 13 |
+| 5 | Report (4–6 pages) + contribution statement, demo runbook, screenshots, demo rehearsal, backup recording | Dec 7+ | 🚧 report, statement, runbook and screenshots done; full end-to-end check Dec 15 (below). Left: roll numbers, signatures, backup recording |
 
 Ordering principle: the delivery pipeline (most of the rubric) comes first, so the ML work can slip without
 putting the core marks at risk.
@@ -758,6 +758,21 @@ Found while building it (all fixed): Vault loaded its config twice when `-config
 the image's own; Ansible's `.values` reached the dict method instead of the key; MLflow 3.18's background
 job runner pushed the server to 1.85 GB (off now: ~0.45 GB); two Vault existence checks would have printed
 secret data with `-v` (now `no_log`, enforced by a test).
+
+**End-to-end check (Phase 5, 2026-12-15),** after a cold start with `ansible-playbook site.yml`:
+
+| Check | Result |
+|---|---|
+| Push → live | Webhook started build 17 in 8 s; 455 tests, 0 CRITICAL CVEs; golden 1.0 from the canary (30/30); live for all users 5 min 7 s after the push |
+| Rollback | 50% injected model errors: golden 0.4, rollout aborted 42 s after apply; users stayed on stable |
+| HPA | 1 → 3 pods during the golden Job's burst (CPU 103% of the 70% target) |
+| Logs, Vault, MLflow | Requests in Kibana by revision; artifact server 401 without the token; both runs in MLflow |
+| Ansible | Second full run: ok=64 changed=0 |
+
+Found: the laptop booted with its clock 5.5 h fast and NTP set it back, so every pod's service-account
+token was "not yet valid" and CoreDNS and the controllers crash-looped. The kind_cluster role now detects
+that (CoreDNS not available) and recreates the pods. Also: the SLO analysis passes by default when there
+is no traffic, so the demo runs the load generator.
 
 **External benchmarks** (Spider dev, BIRD mini-dev) have not been run; the harness wasn't built.
 The results table will live here and in the README, filled from the committed `benchmarks/results/` files:

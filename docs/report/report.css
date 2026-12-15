@@ -21,3 +21,6 @@ figure img { width: 100%; }
 figcaption { font-size: 8.5pt; color: #555; margin-top: 2px; }
 .sign { margin-top: 26px; display: flex; gap: 40px; }
 .sign div { flex: 1; border-top: 1px solid #333; padding-top: 4px; font-size: 9pt; }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 6px; }
+.shots figure { margin: 0; }
+.shots figure img { border: 1px solid #ccd; }
