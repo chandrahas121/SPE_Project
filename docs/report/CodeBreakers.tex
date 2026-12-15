@@ -1,0 +1,705 @@
+% LoopServe final project report, team CodeBreakers (CSE 816 Software Production Engineering).
+% Build: pdflatex CodeBreakers.tex (run twice, for the section references), or upload this folder to
+% Overleaf. The figures are in figures/ next to this file.
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{amssymb}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+% Compact lists (no extra packages needed).
+\makeatletter
+\def\@listi{\leftmargin\leftmargini \parsep 0pt \topsep 2pt \itemsep 1pt \partopsep 0pt}
+\let\@listI\@listi
+\def\@listii{\leftmargin\leftmarginii \parsep 0pt \topsep 1pt \itemsep 0pt \partopsep 0pt}
+\makeatother
+
+\title{\textbf{LoopServe: an MLOps delivery platform for a text-to-SQL LLM service}\\[4pt]
+\large CSE 816 Software Production Engineering --- Final Project Report}
+\author{\textbf{Team CodeBreakers}\\[2pt]
+Bojja Sunhith Reddy (IMT2023113) \quad\textbullet\quad C Chandrahas Reddy (IMT2023037)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\textbf{GitHub repository:} & \url{https://github.com/chandrahas121/SPE_Project}\\
+\textbf{Docker image:} & \url{https://hub.docker.com/r/codetuscan/loopserve-api}\\
+& (\code{docker pull codetuscan/loopserve-api:f9a0462})\\
+\end{tabular}
+\end{center}
+
+\begin{abstract}
+LoopServe is a complete DevOps framework built around a machine-learning service. The service turns
+English questions about a university database into SQL with a small language model that we fine-tuned,
+checks that the SQL is safe, runs it and returns the answer. Around it we built an automated software
+delivery life cycle. A push to GitHub triggers a Jenkins pipeline that tests, packages and scans the
+code, pushes the image to Docker Hub, and deploys to Kubernetes through GitOps (Argo CD) and a canary
+release (Argo Rollouts). Logs flow into the ELK stack with a Kibana dashboard, and metrics into
+Prometheus and Grafana. Credentials live in HashiCorp Vault, one Ansible playbook of modular roles
+builds the whole platform, and a Horizontal Pod Autoscaler scales the service.
+
+Because the deployed artefact is a model, the canary checks \emph{answer quality} as well as health, and
+it rolls back a worse model automatically. We verified the whole chain end to end on 15 December 2026:
+a pushed change was live for every user 5 minutes 7 seconds later, a faulty release was rolled back in
+42 seconds, and all 582 requests sent during two full updates succeeded, so updates cause no downtime.
+\end{abstract}
+
+\section{Introduction}
+
+\subsection{The application}
+
+LoopServe answers questions about a university database in plain English. A user asks
+``Which department has the most students?''. A small language model (Qwen2.5-Coder 0.5B, served on the
+CPU by llama.cpp and fine-tuned by us with a LoRA adapter) writes the SQL. A safety layer parses it and
+rejects anything that is not a single read-only \code{SELECT}. The query then runs against a read-only
+SQLite database with a time limit and a row cap. The web UI shows the answer, the SQL, the timings, and
+which version of the service answered.
+
+\subsection{Why this domain}
+
+The guidelines reward projects that target a specific domain instead of a generic web application. We
+chose \textbf{MLOps}, because a machine-learning service makes the usual DevOps problems harder in
+instructive ways.
+\begin{itemize}
+\item \textbf{A release can be healthy and still wrong.} The service can be up and fast while the new
+  model answers worse, so a release gate that only checks errors and latency is not enough.
+\item \textbf{The artefact is more than code.} The model weights and the fine-tuned adapter have to be
+  versioned, verified and delivered alongside the image.
+\item \textbf{Generated SQL is untrusted input.} The model writes code that runs against a database,
+  so security is part of the product, not an afterthought.
+\end{itemize}
+
+\subsection{Objectives}
+
+The guidelines list three mandatory functionalities and several encouraged advanced features. Our
+objectives map directly onto them.
+\begin{enumerate}
+\item An incremental push to GitHub must trigger Jenkins to fetch and build the code, run the
+  automated tests, push the Docker image to Docker Hub, and deploy it to Kubernetes.
+\item Refreshing the application must show the change, without downtime.
+\item Application logs must flow into the ELK stack, with a Kibana dashboard that gives insight into
+  what the application is doing.
+\item Advanced features: Vault, Ansible roles, Horizontal Pod Autoscaling and zero-downtime updates.
+\item Innovation and domain depth: a canary that measures model quality, and a measured, traceable
+  training-to-serving lifecycle.
+\end{enumerate}
+
+Everything runs on one laptop: a \code{kind} Kubernetes cluster plus a few Docker Compose stacks. No
+paid cloud service is needed.
+
+\section{Architecture}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figures/architecture.png}
+\caption{LoopServe architecture. Everything runs on one laptop.}
+\end{figure}
+
+\subsection{Where things run}
+
+\textbf{Host, as Docker Compose stacks:} Jenkins, Vault, Elasticsearch and Kibana, MLflow, and an
+artifact server for the model adapters. These stacks join the kind cluster's Docker network, so pods
+reach them by container name. For example, Filebeat writes to \code{http://loopserve-es:9200}, and
+Jenkins reaches the cluster's ingress at \code{http://loopserve-control-plane}. GitHub reaches Jenkins
+through an ngrok tunnel that forwards only \code{POST /github-webhook/}, so the Jenkins UI is never
+public. Every webhook delivery is HMAC-signed.
+
+\textbf{kind cluster (Kubernetes 1.37):}
+\begin{itemize}
+\item Argo CD and Argo Rollouts deliver the application.
+\item Traefik routes users and splits traffic between the stable and canary versions.
+\item Prometheus, Grafana and Filebeat observe it.
+\item metrics-server feeds the HPA.
+\item The Vault Agent Injector gives pods their secrets.
+\end{itemize}
+
+\textbf{Each application pod} has two long-running containers and two init containers.
+\begin{itemize}
+\item \textbf{\code{api}:} the FastAPI service, with the SQL guard, executor, metrics and JSON logs.
+\item \textbf{\code{llm}:} a llama-server sidecar that holds the base model and the LoRA adapter.
+\item \textbf{Init: Vault's agent} logs in and writes the artifact-server token into a shared volume.
+\item \textbf{Init: \code{fetch-model}} uses that token to download the adapter, and checks the
+  sha256 of every model file before anything starts.
+\end{itemize}
+
+\subsection{What happens when a user asks a question}
+
+\begin{enumerate}
+\item The browser sends \code{POST /api/query} to \code{loopserve.localhost}. Traefik sends it to the
+  stable or canary pods according to the current weights.
+\item The API builds a prompt that contains the database schema and calls llama-server
+  (temperature 0, prompt caching on).
+\item It extracts the SQL from the model's answer and passes it to the guard. Anything invalid or
+  unsafe is rejected and \emph{never executed}; the response says why.
+\item Safe SQL runs on a read-only connection, with a time limit and a row cap.
+\item The response carries the status, the SQL, the columns and rows, the timings, and the version
+  that served it. The API also writes one JSON log line and updates its Prometheus metrics, all
+  labelled with that version.
+\end{enumerate}
+
+\section{Tools and design decisions}
+
+\subsection{How the required tools are covered}
+
+\begin{tabularx}{\textwidth}{@{}P{2.9cm}P{4.1cm}L@{}}
+\hline
+\textbf{Requirement} & \textbf{What we use} & \textbf{Notes} \\
+\hline
+Version control & Git and GitHub & Conventional commits on \code{main}; both members commit under their own accounts. \\
+CI/CD automation & Jenkins 2.580.3, GitHub hook trigger (\code{githubPush()}), declarative \code{Jenkinsfile} & Jenkins is configured as code (JCasC, 77 pinned plugins), so a rebuilt Jenkins comes back identical. \\
+Containerization & Docker (multi-stage build), Docker Compose & The image build runs the tests; Compose runs the dev stack and every host service. \\
+Configuration management & Ansible playbook with 12 roles & \code{ansible-playbook site.yml} builds the whole platform; it is idempotent. \\
+Orchestration and scaling & Kubernetes (kind), Helm chart, HPA & Deployed by Argo CD (GitOps) and Argo Rollouts (canary). \\
+Monitoring and logging & Elasticsearch, \textbf{Filebeat}, Kibana; Prometheus and Grafana & Filebeat replaces Logstash; justified in Section~\ref{sec:filebeat}. \\
+\hline
+\end{tabularx}
+
+\subsection{Other choices, and the alternatives we considered}
+
+\begin{tabularx}{\textwidth}{@{}P{2.6cm}P{2.9cm}L@{}}
+\hline
+\textbf{Decision} & \textbf{Chosen} & \textbf{Why, against the alternatives} \\
+\hline
+How Jenkins deploys & GitOps: Jenkins commits the new image tag, Argo CD applies it & Jenkins could run \code{kubectl apply} itself. With GitOps, Git always records what runs. A manual change in the cluster is reverted automatically (self-heal), and a rollback is a \code{git revert}. Jenkins also needs no cluster credentials. \\
+Release strategy & Argo Rollouts canary & A plain Deployment rolling update replaces pods once they are ready, but it cannot pause, measure or roll back on bad answers. The canary can. \\
+Local cluster & kind & Real upstream Kubernetes in Docker. The host Compose stacks share its Docker network, so pods and host services reach each other by name. Minikube needs a VM or a separate network. \\
+Ingress & Traefik & ingress-nginx was retired in March 2026. Traefik is maintained, and Argo Rollouts drives its weighted routing directly. \\
+Webhook delivery & ngrok tunnel, restricted to one path & GitHub cannot reach a laptop. Polling would add minutes of delay. ngrok gives a fixed public URL and forwards only the webhook path. \\
+Model serving & llama.cpp on the CPU & A 0.5B model quantized to Q8 answers in about 0.5--1 s on the laptop CPU, so the cluster needs no GPU. The llama.cpp build is pinned, because the adapter format depends on it. \\
+\hline
+\end{tabularx}
+
+\subsection{Why Filebeat instead of Logstash}\label{sec:filebeat}
+
+The guidelines name Logstash, and allow equivalent tools when justified. Logstash is the right tool
+when logs need heavy parsing, come from many inputs, or must be routed to several outputs. We have none
+of those:
+\begin{itemize}
+\item \textbf{The logs are already structured.} The API writes one JSON object per request. Filebeat's
+  \code{decode\_json\_fields} processor turns it into fields, so there is no grok parsing for
+  Logstash to do.
+\item \textbf{Filebeat adds the Kubernetes context itself.} It runs as a DaemonSet and tails every
+  container log on the node. Its \code{add\_kubernetes\_metadata} processor attaches the pod,
+  namespace and labels, including the release revision that the Kibana dashboard groups by.
+\item \textbf{Memory is the binding constraint on one laptop.} Filebeat runs within a 192 MiB limit.
+  Logstash is a JVM with a 1 GB default heap, on a machine where the full platform already uses about
+  7 GB.
+\item \textbf{There is one hop fewer.} Filebeat writes straight to Elasticsearch, into daily
+  \code{loopserve-YYYY.MM.DD} indices. A Logstash stage in between would be one more service to run,
+  monitor and fail, and it would add nothing to the data.
+\end{itemize}
+Elasticsearch, Filebeat and Kibana is the setup Elastic itself recommends for structured container
+logs. If a future log source needed real transformation, Logstash could sit between Filebeat and
+Elasticsearch without changing either.
+
+\section{Version control and the GitOps workflow}
+
+The repository is the single source of truth for code, pipeline, infrastructure and deployment.
+\begin{itemize}
+\item \textbf{One repository, one main branch.} Commits follow the conventional style
+  (\code{feat:}, \code{fix:}, \code{docs:}, \dots), with a body that explains why. Both members commit
+  under their own GitHub accounts.
+\item \textbf{\code{deploy/} is what runs.} Argo CD watches only this directory. It holds the Helm
+  chart and \code{deploy/env/local/values.yaml}, whose \code{image.tag} line says which image is in
+  production. Changing what runs means committing to \code{deploy/}.
+\item \textbf{A bot account closes the loop.} After a successful build, \code{loopserve-bot} commits
+  \code{deploy: api <sha> [skip ci]}. The pipeline's guard ignores commits by the bot, commits with the
+  skip marker in their subject, and pushes that change only \code{deploy/} or \code{docs/}. That keeps
+  the GitOps loop from triggering itself.
+\item \textbf{Nothing secret or heavy is committed.} \code{.gitignore} keeps out \code{.env}, Vault's
+  keys, model weights and adapters. \code{.gitattributes} fixes the line endings of the data files,
+  because their hashes are pinned.
+\end{itemize}
+
+\section{The CI/CD pipeline}\label{sec:pipeline}
+
+\subsection{Trigger}
+
+Jenkins defines the \code{loopserve} job in configuration as code. The \code{Jenkinsfile} declares the
+GitHub hook trigger, so a push event from the webhook starts a build at once. Builds never overlap,
+time out after an hour, and keep the last 30 runs:
+{\small
+\begin{verbatim}
+pipeline {
+  agent any
+  options  { disableConcurrentBuilds(); timestamps()
+             timeout(time: 60, unit: 'MINUTES') }
+  triggers { githubPush() }
+  environment { IMAGE = 'codetuscan/loopserve-api'
+                VALUES_FILE = 'deploy/env/local/values.yaml' }
+  stages { Guard, Test, Build, Scan, Push, Deploy (GitOps), Verify }
+}
+\end{verbatim}
+}
+The decisions are made in small, tested Python scripts
+(\code{scripts/ci\_guard.py}, \code{bump\_image\_tag.py}, \code{verify\_deploy.py}), not in Groovy.
+The Jenkinsfile only calls them.
+
+\subsection{Stages}
+
+\begin{tabularx}{\textwidth}{@{}P{2.4cm}LP{1.6cm}@{}}
+\hline
+\textbf{Stage} & \textbf{What it does} & \textbf{Build 17} \\
+\hline
+Guard & Skips commits by the bot, commits with \code{[skip ci]} in the subject, and ranges that touch only \code{deploy/} or \code{docs/}. Computes the version: \code{0.1.0-<short sha>}. & 1.1 s \\
+Test & \code{docker build --target test}: ruff, 455 tests, and a 95\% coverage floor, run \emph{inside} the image build. A failing test fails the build, so no image can exist for broken code. & 30.6 s \\
+Build & \code{docker build --target runtime} with the version baked in. & 1.8 s \\
+Scan & Trivy: reports HIGH and CRITICAL vulnerabilities, and fails the build on a CRITICAL one that has a fix. & 22.4 s \\
+Push & Logs in to Docker Hub with a token read from Vault, into a per-build config that is deleted afterwards, and pushes \code{codetuscan/loopserve-api:<sha>}. & 10.0 s \\
+Deploy (GitOps) & Rewrites the one \code{image.tag} line, commits as \code{loopserve-bot} on top of the latest \code{main} (with retries), and pushes. & 3.2 s \\
+Verify & Polls \code{stable.loopserve.localhost} until it reports the new version, which happens only after the canary has passed every check. Then sends a smoke query. & 3 min 51 s \\
+\hline
+\end{tabularx}
+
+\subsection{From Git to the cluster}
+
+Argo CD polls the repository every 60 seconds. When it sees the bot's commit, it renders the Helm chart
+with the new tag and applies it. The Rollout then runs the canary (Section~\ref{sec:canary}). The
+build goes green only when the change is live for every user. Build 17, started by a push,
+had its image on Docker Hub about 1.5 minutes later, and was live for everyone \textbf{5 min 7 s}
+after the push.
+
+\textbf{Seeing the change.} The UI shows a release note and a version panel (app version, adapter,
+revision and pod). A browser refresh shows the new release note and the new revision as soon as
+Traefik sends that user to the new version.
+
+\section{Containerization}
+
+\subsection{The application image}
+
+The \code{Dockerfile} has three stages:
+\begin{itemize}
+\item \textbf{\code{base}} installs the pinned dependencies on \code{python:3.12-slim}.
+\item \textbf{\code{test}} adds the development dependencies and the tests, then runs
+  \code{ruff check} and \code{pytest --cov --cov-fail-under=95} as a build step. Building this target
+  \emph{is} running the test suite.
+\item \textbf{\code{runtime}} is the slim image that is shipped (about 200 MB). It runs as a non-root
+  user (uid 10001) with a health check on \code{/healthz}. In Kubernetes it also gets a read-only root
+  filesystem and all Linux capabilities dropped.
+\end{itemize}
+Images are tagged with the git short SHA, so every running pod can be traced to a commit. The model
+server is the upstream \code{ghcr.io/ggml-org/llama.cpp:server-b12627} image, pinned to one build.
+
+\subsection{Docker Compose}
+
+The root \code{docker-compose.yml} gives a working development stack (model download, llama-server and
+the API) with one command. Every host service is its own Compose stack under \code{infra/}: Jenkins with
+the ngrok tunnel, Elasticsearch and Kibana, Vault, MLflow, and the nginx artifact server that answers
+401 to any request without the bearer token from Vault.
+
+\section{Kubernetes deployment and scaling}
+
+The application is one Helm chart, \code{deploy/charts/loopserve}. Its main objects are:
+
+\begin{tabularx}{\textwidth}{@{}P{4.4cm}L@{}}
+\hline
+\textbf{Object} & \textbf{Role} \\
+\hline
+Rollout \code{loopserve} & Replaces a Deployment. Runs the canary steps, with traffic routed through Traefik. \\
+Services: stable, canary, all pods & Rollouts points the stable and canary Services at the right ReplicaSets; the third Service is the one Prometheus scrapes. \\
+TraefikService and IngressRoute & \code{loopserve.localhost} goes to the weighted stable/canary split; \code{stable.} and \code{canary.} hostnames reach one side directly. \\
+AnalysisTemplates: golden, SLO & The two release checks (Section~\ref{sec:canary}). \\
+HorizontalPodAutoscaler & Scales the Rollout from 1 to 3 pods at 70\% CPU. \\
+ServiceMonitor, dashboard ConfigMap & Prometheus scraping, and the Grafana dashboard, loaded automatically. \\
+\hline
+\end{tabularx}
+
+\textbf{Health and readiness.} llama-server has a startup probe that allows 5 minutes to load the model.
+The API's \code{/readyz} reports ready only when the database is reachable, the model answers, and
+\emph{every} llama-server slot has been warmed with a parallel request. A new pod therefore never gets
+traffic while its first request would be slow.
+
+\textbf{Scaling.} The HPA reads pod CPU from metrics-server. The Rollout has no fixed replica count,
+because Argo CD would otherwise reset the HPA's decision on every sync. During the canary's
+golden-question burst on 15 December, CPU reached 103\% of its target, and the HPA scaled the
+application from 1 to 3 pods without anyone touching it.
+
+\section{Configuration management with Ansible}
+
+\code{ansible-playbook site.yml} builds the whole platform on a fresh laptop. Each layer is its own
+role with its own tag, and a shared \code{helm\_release} role installs every Helm chart, with the
+chart version and values file pinned in \code{group\_vars}.
+
+\begin{tabularx}{\textwidth}{@{}P{2.6cm}P{1.8cm}L@{}}
+\hline
+\textbf{Role} & \textbf{Tag} & \textbf{What it does} \\
+\hline
+preflight & always & Checks the tools, the secrets in \code{.env}, the trained adapters and free memory. \\
+kind\_cluster & cluster & Creates the cluster, or starts it after a stop; recreates pods whose service-account tokens have gone stale. \\
+vault & vault & Starts Vault, initialises and unseals it, enables KV v2, AppRole and Kubernetes auth, writes the policies, seeds the secrets, and installs the Agent Injector. \\
+traefik & ingress & Installs Traefik and checks that it answers. \\
+monitoring & monitoring & Installs kube-prometheus-stack (Prometheus, Grafana, operator). \\
+argo\_rollouts & rollouts & Installs the Argo Rollouts controller and dashboard. \\
+metrics\_server & hpa & Installs metrics-server and waits for pod metrics. \\
+artifacts & artifacts & Reads the token from Vault and starts the adapter server. \\
+argocd & argocd & Installs Argo CD, registers the application, and waits until it is Synced and Healthy. \\
+jenkins & jenkins & Builds and starts Jenkins and ngrok, and waits until configuration as code has been applied. \\
+elk & elk & Starts Elasticsearch and Kibana, deploys Filebeat, and imports the Kibana dashboard. \\
+mlflow & mlflow & Starts MLflow and logs any training runs it does not have yet. \\
+\hline
+\end{tabularx}
+
+Properties we rely on and test:
+\begin{itemize}
+\item \textbf{Idempotent.} A second full run on the live platform reports \code{ok=64 changed=0}.
+\item \textbf{One layer at a time.} \code{--tags elk} rebuilt the ELK layer after we deleted it.
+\item \textbf{Secrets stay out of logs.} Every task that touches a secret is \code{no\_log}, and a
+  test enforces it.
+\item \textbf{Ordered dependencies.} Vault comes before everything that reads from it, and the
+  monitoring CRDs exist before Argo CD's first sync.
+\end{itemize}
+
+\section{Secrets with HashiCorp Vault}
+
+Vault 2.2 runs in server mode with KV version 2. It is initialised once, and the unseal key is stored
+in a file only the owner can read. Two secrets and two policies cover everything:
+
+\begin{tabularx}{\textwidth}{@{}P{5.1cm}P{3.3cm}P{2.3cm}L@{}}
+\hline
+\textbf{Path} & \textbf{Contents} & \textbf{Read by} & \textbf{How it logs in} \\
+\hline
+\code{secret/loopserve/jenkins} & Docker Hub token, GitHub bot token, webhook secret, admin password & Jenkins, at start & AppRole, through the JCasC Vault plugin \\
+\code{secret/loopserve/artifacts} & Bearer token for the adapter server & Application pods & Kubernetes service account, through the Agent Injector \\
+\hline
+\end{tabularx}
+
+\begin{itemize}
+\item \textbf{Jenkins.} Its container environment holds only the AppRole login, and nothing else
+  secret. Its policy can read one path: it was refused when it tried to read the pods' secret or to
+  write anything.
+\item \textbf{Pods.} Vault verifies the pod's service-account token with the Kubernetes API, then
+  the injected agent writes the artifact token into a shared in-memory volume before
+  \code{fetch-model} runs.
+\item \textbf{The artifact server.} Without the token it returns 401, so the token is the real guard
+  on the model files.
+\end{itemize}
+
+\section{Logging and monitoring}\label{sec:obs}
+
+\subsection{Logs in the ELK stack}
+
+Every request produces one JSON log line on stdout, for example:
+{\small
+\begin{verbatim}
+{"@timestamp": "...", "level": "INFO", "event": "query",
+ "request_id": "b4558587...", "status": "ok", "http_status": 200,
+ "question": "Which department has the most students?",
+ "sql": "SELECT d.name FROM departments d JOIN students s ...",
+ "rows": 1, "latency_ms": 1387.0, "inference_ms": 1384.2, "sql_ms": 1.3,
+ "app_version": "0.1.0-f9a0462", "adapter_version": "a20261128-2043",
+ "revision": "6c7c67ff8f", "pod": "loopserve-6c7c67ff8f-48gjn"}
+\end{verbatim}
+}
+Filebeat ships these lines to Elasticsearch (Section~\ref{sec:filebeat}). The Kibana dashboard
+``LoopServe requests'' is generated as code and imported by Ansible. It shows:
+\begin{itemize}
+\item the total number of requests, how many unsafe SQL queries were blocked, model errors, and p95
+  latency;
+\item requests by status over time, and p95 latency by app version;
+\item a table by version and revision, with request counts, unsafe attempts and average latency;
+\item the latest requests, with their questions and SQL.
+\end{itemize}
+Any \code{request\_id} shown in the UI can be found in Kibana. When the model writes
+\code{DELETE FROM students} or \code{DROP TABLE students}, the attempt appears as \code{unsafe\_sql}
+and is never executed.
+
+\subsection{Metrics in Prometheus and Grafana}
+
+\begin{tabularx}{\textwidth}{@{}P{6.9cm}P{1.7cm}L@{}}
+\hline
+\textbf{Metric} & \textbf{Type} & \textbf{Used for} \\
+\hline
+\code{loopserve\_requests\_total\{status\}} & counter & Traffic by status; the model-error SLO \\
+\code{loopserve\_request\_latency\_seconds} & histogram & p95 latency SLO \\
+\code{loopserve\_inference\_latency\_seconds} & histogram & Time spent in the model \\
+\code{loopserve\_sql\_execution\_seconds} & histogram & Time spent in SQLite \\
+\code{loopserve\_build\_info} & gauge & Which versions are running \\
+llama-server \code{--metrics} & various & Tokens per second, cache use \\
+\hline
+\end{tabularx}
+
+Every metric carries \code{app\_version}, \code{adapter\_version} and \code{revision}, so stable and
+canary can be compared side by side. The Grafana dashboard shows:
+\begin{itemize}
+\item request rate by version and by status;
+\item the model-error ratio and p95 latency against their SLOs;
+\item p95 latency, inference time and SQL time by version;
+\item HPA replicas, pod CPU, and llama-server throughput.
+\end{itemize}
+The canary's SLO check and the HPA read these same numbers.
+
+\section{Live patching: updates without downtime}\label{sec:zdt}
+
+Every release replaces the running pods while users keep being served:
+\begin{itemize}
+\item Argo Rollouts starts the new version next to the old one.
+\item New pods receive traffic only after \code{/readyz} passes, which includes loading the model and
+  warming its caches.
+\item Traefik moves traffic in weighted steps, 20\% and then 50\%.
+\item The old pods are removed only after the new version is fully promoted.
+\end{itemize}
+
+\textbf{Measurement.} On 15 December we sent a question every 0.5 s for 10.6 minutes, during two
+complete canary updates. The first changed a setting in the pod template; the second, made by Argo CD
+restoring the state in Git, changed it back. Both updates went through all the canary steps and
+promoted.
+
+\begin{tabularx}{\textwidth}{@{}LP{6cm}@{}}
+\hline
+\textbf{Result} & \textbf{Value} \\
+\hline
+Requests sent & 582 \\
+Failed requests (non-200, connection errors, timeouts) & \textbf{0} \\
+Responses with status \code{ok} & 582 (100\%) \\
+Answered by the old / new revision & 216 / 366 \\
+Latency p50 / p95 / max & 1.1 s / 2.3 s / 5.7 s \\
+\hline
+\end{tabularx}
+
+While each canary ran, consecutive requests alternated between the two revisions, as Traefik split
+the traffic. Then every request went to the promoted version. Not a single request failed, so an
+update is invisible to users apart from the new behaviour.
+
+\section{Innovation: a canary that checks answer quality}\label{sec:canary}
+
+Standard canaries watch error rates and latency. A model release can pass both and still give wrong
+answers, so our canary also runs a \textbf{golden-question analysis}. A Kubernetes Job sends 30
+questions with known answers to the canary and fails it below 60\% execution accuracy. The full
+release sequence is:
+\begin{enumerate}
+\item send 20\% of traffic to the new version;
+\item run the golden-question Job against the canary;
+\item move to 50\% of traffic and pause for 60 s;
+\item check the Prometheus SLOs four times, 30 s apart: model-error ratio $\le$ 5\% and p95 latency
+  $<$ 5 s;
+\item promote to 100\%.
+\end{enumerate}
+If any analysis fails, the rollout aborts and all traffic returns to the stable version.
+
+\begin{tabularx}{\textwidth}{@{}LP{2.6cm}P{5cm}@{}}
+\hline
+\textbf{Release sent through the canary} & \textbf{Golden accuracy} & \textbf{Outcome} \\
+\hline
+Good code release (base model) & 0.667 & promoted in 4 min 53 s \\
+Faulty release (50\% injected model errors) & 0.300 & \textbf{aborted in 42 s}; users stayed on stable \\
+Deliberately degraded adapter (60\% wrong labels) & 0.533 & \textbf{aborted in 63 s} \\
+Our fine-tuned adapter \code{a20261128-2043} & 0.967 & promoted in 4 min 28 s; now in production \\
+Code change on 15 December (build 17) & 1.000 & promoted; live 5 min 7 s after the push \\
+Fault injected again on 15 December & 0.400 & \textbf{aborted 42 s after it was applied} \\
+\hline
+\end{tabularx}
+
+\textbf{Proving what was measured.} While building this, we found that the Job was grading the
+\emph{stable} pods. Rollouts points the canary Service at new pods only once they are ready, and the
+Job had started before that. A release that failed half its requests passed with no errors. Now every
+response names the revision that served it. The Job waits until the canary revision answers, and it
+fails if any answer comes from another revision. On 15 December all 30 answers came from the canary.
+
+\textbf{Other innovations:}
+\begin{itemize}
+\item version labels on every response, metric and log line, which is what makes canary-against-stable
+  comparisons possible in both Grafana and Kibana;
+\item tests that run inside the image build, so the image and the test result cannot disagree;
+\item a parallel warm-up of every model slot before the pod reports ready, which removed 5--8 s
+  first-request spikes from the latency SLO;
+\item the same evaluation CLI used everywhere: in the offline training gate, in the canary Job, and by
+  hand.
+\end{itemize}
+
+\section{Domain: MLOps}
+
+\subsection{Data}
+
+The database and dataset are generated deterministically (fixed seed), and a manifest pins the
+sha256 of every file. Regenerating them reproduces the manifest exactly, and a test checks this.
+\begin{itemize}
+\item \textbf{Database:} 8 departments, 42 instructors, 420 students, 46 courses and 2,042
+  enrolments, with deliberate edge cases (NULL instructors, students with no enrolments).
+\item \textbf{Questions:} 52 templates across simple filters, aggregation, grouping, joins,
+  multi-joins, subqueries, ordering and NULL handling.
+\item \textbf{Splits:} train 349, dev 23, test 70, and a golden set of 30 drawn from test for the
+  canary. Five templates appear only in the test set, to measure generalisation to unseen question
+  types. Tests check that nothing leaks between splits.
+\end{itemize}
+
+\subsection{Training and the offline gate}
+
+The training pipeline ran on the laptop's GPU (RTX 4070, 8 GB) in about 7 minutes per run.
+\begin{enumerate}
+\item \textbf{Rejection sampling.} The current model wrote 8 candidate queries for each training
+  question (temperature 0.8). A candidate was kept only if its result matched the gold answer:
+  2,792 candidates, 45.5\% accepted, and 85.4\% of questions solved at least once.
+\item \textbf{LoRA fine-tuning} on the gold and verified queries: rank 16, alpha 32, 3 epochs, learning
+  rate $2\times10^{-4}$, batch 2 with gradient accumulation 8. The adapter adds about 18 MB.
+\item \textbf{Offline gate.} The candidate must reach 60\% accuracy, be no more than 1 point worse than
+  the current model, and keep invalid SQL at or below 15\%. Otherwise the pipeline exits with code 2
+  and nothing is published.
+\item \textbf{Export and lineage.} The adapter is converted to GGUF with the same pinned llama.cpp
+  build that serves it. MLflow records the parameters, metrics, gate result, source commit and files.
+\end{enumerate}
+We also trained a \emph{deliberately degraded} adapter, with 60\% of its labels shuffled. The offline
+gate rejected it (0.586 < 0.60). We kept it to show that the canary rejects a bad model too.
+
+\subsection{Results}
+
+\begin{tabularx}{\textwidth}{@{}LP{3cm}P{3cm}@{}}
+\hline
+\textbf{Served on the CPU, held-out test set (n = 70)} & \textbf{Base model} & \textbf{+ our LoRA adapter} \\
+\hline
+Execution accuracy & 62.9\% & \textbf{97.1\%} \\
+Question types never seen in training (n = 21) & 57.1\% & \textbf{100\%} \\
+Invalid SQL & 15.7\% & \textbf{0\%} \\
+Unsafe SQL & 0\% & 0\% \\
+p95 latency & 591 ms & 597 ms \\
+\hline
+\end{tabularx}
+
+The biggest gains were on multi-table joins and nested queries, which went from 0\% to 100\%. Exact SQL
+match is only 66\%, so the model writes different SQL that returns the same result; it did not just
+memorise the training queries. These numbers come from a synthetic dataset that uses the same schema as
+the training data, so they overstate how well the model would do on unfamiliar databases.
+
+\subsection{Application security: four layers between the model and the data}
+
+\begin{tabularx}{\textwidth}{@{}P{2.8cm}L@{}}
+\hline
+\textbf{Layer} & \textbf{What it blocks} \\
+\hline
+Static guard & Parses the SQL into a syntax tree (sqlglot) and allows only a single \code{SELECT} on known tables and columns. It blocks writes, DDL, \code{PRAGMA}, \code{ATTACH}, system tables and dangerous functions. It fails closed: any parser error means the query is rejected. \\
+Read-only connection & The database is opened read-only, with \code{query\_only} on, so a write fails even if the guard were bypassed. \\
+SQLite authorizer & Allows only read actions on the schema's tables; reading \code{sqlite\_master} is denied. \\
+Resource bounds & A deadline enforced inside the SQLite engine, and a row cap, stop runaway joins and recursive queries. \\
+\hline
+\end{tabularx}
+
+\section{Testing}\label{sec:testing}
+
+\begin{itemize}
+\item \textbf{Unit.} Guard accept/reject tables, executor limits, scoring, prompts, every API status path, metric labels, fault injection.
+\item \textbf{Property-based fuzzing.} Random, mutated and deeply nested SQL: the guard never crashes, and nothing it accepts changes the database.
+\item \textbf{Security.} Prompt injection, stacked queries, \code{sqlite\_master} probes, \code{ATTACH}, \code{load\_extension}, comment smuggling and runaway queries, all sent through the full API.
+\item \textbf{Data integrity.} Hashes, no leakage between splits, golden set inside test, and exact regeneration of the dataset.
+\item \textbf{Contract.} The OpenAPI schema snapshot, and the response shape and version headers for every status.
+\item \textbf{Deployment.} Helm render tests: canary steps, the golden Job targets the canary revision, adapter checksum required, HPA owns the replica count, security contexts.
+\item \textbf{Pipeline and provisioning.} Guard rules against a real git repo, tag bump, deploy check; Ansible structure, ordering, \code{no\_log}; no duplicate YAML keys anywhere.
+\item \textbf{Integration (32 tests).} The real model in the Compose stack: readiness, a golden-set floor, version headers, attack questions.
+\end{itemize}
+
+There are 455 tests in the default suite. Coverage is 99\%, and the image build fails below 95\%.
+Rollbacks are tested end to end against the cluster, as Sections~\ref{sec:canary} and~\ref{sec:zdt}
+describe.
+
+\section{Verified end to end (15 December 2026)}\label{sec:verified}
+
+After a cold start of the whole platform with one \code{ansible-playbook site.yml}, we checked every
+requirement on the running system.
+
+\begin{tabularx}{\textwidth}{@{}P{3.2cm}L@{}}
+\hline
+\textbf{Check} & \textbf{Result} \\
+\hline
+Push to live & The webhook started Jenkins build 17 within 8 s. Every stage passed: 455 tests, 0 CRITICAL vulnerabilities, image pushed. The golden Job scored the canary 1.0, with all 30 answers from the canary revision. Live for every user 5 min 7 s after the push. \\
+Refresh & The UI showed the new release note and revision. \\
+Rollback & A release with 50\% injected model errors scored 0.4 and aborted 42 s after it was applied. Every user request stayed on the previous version. \\
+No downtime & 582 requests during two complete updates; 0 failures. \\
+Scaling & The HPA scaled from 1 to 3 pods during the canary's burst. \\
+Logs & The requests, including blocked \code{DELETE} and \code{DROP} attempts, appeared in Kibana by version and revision. \\
+Vault & Jenkins logged in to Docker Hub and GitHub with credentials from Vault. The artifact server returned 401 without the token. \\
+Ansible & A second full run reported \code{changed=0}. \\
+Docs-only push & Correctly skipped by the guard (build 18, \code{NOT\_BUILT}). \\
+\hline
+\end{tabularx}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.49\textwidth]{figures/jenkins.jpg}\hfill
+\includegraphics[width=0.49\textwidth]{figures/rollouts.jpg}\\[6pt]
+\includegraphics[width=0.49\textwidth]{figures/grafana.jpg}\hfill
+\includegraphics[width=0.49\textwidth]{figures/kibana.jpg}
+\caption{The running pipeline on 15 December:
+Jenkins build 17 started by the GitHub push (top left);
+the Argo Rollouts canary steps (top right);
+Grafana traffic and latency by version, where the error spike is the injected faulty release (bottom left);
+and the Kibana dashboard (bottom right).}
+\end{figure}
+
+\section{Challenges and lessons}
+
+\begin{itemize}
+\item \textbf{A gate that measured the wrong thing.} The golden Job graded the stable pods
+  (Section~\ref{sec:canary}). Lesson: a check should prove \emph{what} it checked.
+\item \textbf{Cold-start latency.} The first request on each model slot took 5--8 s and broke the p95
+  SLO. The API now warms every slot in parallel before reporting ready.
+\item \textbf{SLOs must be set under real load.} A 3 s target came from one idle pod. Under canary
+  traffic, good releases measured 2.7--3.5 s, so the SLO is now 5 s. The SLO check also needs
+  traffic: with no requests it passes by default, so demos run the in-cluster load generator.
+\item \textbf{The GitOps loop triggering itself.} The guard skipped any commit that mentioned the skip
+  marker anywhere in its message, so a commit describing the convention skipped its own build. Now only
+  the subject line counts.
+\item \textbf{A clock jump at boot.} The laptop booted with its clock 5.5 hours fast, and NTP then
+  set it back. Every pod's service-account token became ``not yet valid'', and the cluster's DNS and
+  controllers crash-looped. The Ansible playbook now detects this and recreates the pods.
+\item \textbf{Memory on one laptop.} Grafana 13 was killed at 256 MiB and Kibana 9.5 ran out of heap
+  at 600 MB. MLflow 3's background job runner used 1.85 GB until we disabled it (0.45 GB now). Once,
+  the full platform plus desktop applications exhausted the RAM. We measured a budget for every
+  component, and chose Filebeat over Logstash partly for this reason.
+\item \textbf{Tooling churn.} ingress-nginx was retired, so we used Traefik. MinIO stopped
+  publishing community images, so a token-protected nginx server holds the adapters instead.
+\end{itemize}
+
+\section{Running the project}
+
+\textbf{Minimum specifications:} 4 CPU cores, 16 GB RAM with about 8 GB free for the stack (the kind
+cluster with one app pod uses about 3.2 GB, Elasticsearch and Kibana about 2 GB, Jenkins 0.6 GB, MLflow
+0.45 GB), 25 GB of free disk, and Linux with Docker Engine, kind, kubectl, Helm and Ansible. A GPU is
+needed only for retraining.
+
+\textbf{Setup:} fill in \code{.env} with the Docker Hub, GitHub and ngrok tokens, then run:
+\begin{center}\code{cd ansible \&\& ansible-playbook site.yml}\end{center}
+The runbook (\code{infra/README.md}) lists every
+URL and login, and \code{docs/DEMO.md} gives the demo step by step.
+
+\textbf{The demo} follows the guidelines' mandatory functionality: push a change to the release note;
+watch the Jenkins stages, the bot's deploy commit, Argo CD syncing and the canary; refresh the
+application; open Kibana and Grafana filtered by the new revision; inject a faulty release and watch it
+roll back; and show Vault, the Ansible roles and the HPA.
+
+\section{Future work}
+
+\begin{itemize}
+\item \textbf{Public benchmarks.} Measure the model on the Spider and BIRD text-to-SQL benchmarks, to
+  see how much of the gain holds outside our own schema.
+\item \textbf{Retraining in the pipeline.} Add a Jenkins pipeline that retrains on a GPU agent, gates
+  the result, and opens the deploy commit automatically.
+\item \textbf{SLO checks that need traffic.} Make the canary's SLO analysis generate its own traffic,
+  instead of relying on users or the load generator.
+\end{itemize}
+
+\section{Conclusion}
+
+LoopServe meets every mandatory functionality in the guidelines: a push to GitHub triggers Jenkins to
+build, test, push to Docker Hub and deploy to Kubernetes; a browser refresh shows the change; and
+application logs flow through Filebeat into Elasticsearch and a Kibana dashboard.
+It also uses every encouraged advanced feature: Vault for credentials, a modular Ansible playbook built
+from roles, Horizontal Pod Autoscaling, and live updates that dropped none of 582 requests. Its
+innovation is a canary that measures what matters for a machine-learning service, the quality of its
+answers, and rolls back automatically when that quality drops. We checked all of it on the running
+system, not just on paper.
+
+\end{document}

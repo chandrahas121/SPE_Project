@@ -377,7 +377,8 @@ model slots made latency look bad, and the first latency limit was too strict. A
 ## 8. What to do next
 
 **Phases 2–4 are done and live.** What's left:
-- **Phase 5:** the report, screenshots, and a demo rehearsal (the demo script is in DESIGN.md §10).
+- **Phase 5 (done Dec 15):** the report is `docs/report/CodeBreakers.tex` (build the PDF from it and submit it on the
+  LMS as `CodeBreakers`); the demo runbook is `docs/DEMO.md`; the whole pipeline was checked end to end.
 - **Optional:** the Spider/BIRD benchmarks (big downloads, hours of CPU); a full teardown + rebuild
   with Ansible as a final proof (about 30 minutes of downtime).
 

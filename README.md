@@ -135,5 +135,5 @@ docker run --rm --gpus all -v loopserve-hf:/cache/huggingface \
 | `deploy/` | GitOps source of truth: Helm chart, per-environment values (bumped by `loopserve-bot`), Argo CD Application |
 | `infra/` | kind config, platform Helm values, Compose stacks (Jenkins, ELK, Vault, MLflow, artifact server), runbook |
 | `ansible/` | `site.yml` and the roles that provision the whole platform |
-| `docs/` | Design document, project guide, demo runbook (`DEMO.md`), report and contribution statement (`report/`, built to PDF with `docs/report/build.sh`) |
+| `docs/` | Design document, project guide, demo runbook (`DEMO.md`), final report (`report/CodeBreakers.tex` + `report/figures/`) |
 

@@ -1,8 +1,7 @@
 # LoopServe demo runbook
 
-Step by step for the live demo and viva (about 15 minutes), and for recording the backup video.
-The brief says the pipeline **must genuinely run during the viva**; recordings alone don't earn the
-deployment and observability marks. URLs and logins: [infra/README.md](../infra/README.md#urls-and-logins).
+Step by step for the live demo (about 15 minutes). The guidelines grade a working pipeline shown live:
+a push that flows to the cluster, the change visible on refresh, and logs in Kibana. URLs and logins: [infra/README.md](../infra/README.md#urls-and-logins).
 
 ## 1. Before the demo (start 30 minutes early)
 
@@ -69,22 +68,13 @@ scores it 0.533 < 0.6 and the rollout aborts. Revert the same way.
 | Problem | Fix |
 |---|---|
 | The push doesn't start a build | Jenkins → `loopserve` → **Build with Parameters**. Then check the webhook deliveries and the ngrok container |
-| The laptop slows down (load climbs, pods restart) | `docker compose -f infra/elk/docker-compose.yml stop` frees ~2 GB. Show Kibana first, or show it from the recording |
+| The laptop slows down (load climbs, pods restart) | `docker compose -f infra/elk/docker-compose.yml stop` frees ~2 GB. Show Kibana first |
 | Pods crash-loop with `Unauthorized` after a reboot (CoreDNS not ready) | The clock jumped at boot and the pods' tokens went stale. Rerun `ansible-playbook site.yml`: it detects this and recreates the pods |
 | Jenkins won't start | Vault is sealed: `cd ansible && ansible-playbook site.yml --tags vault,jenkins,artifacts` |
 | The rollout is stuck `Degraded` after the rollback demo | Expected until the revert lands. Push the revert; `kubectl argo rollouts retry rollout loopserve -n loopserve` if needed |
 | A canary takes longer than usual | New pods warm both model slots before they're ready (10–12 s each); the SLO step needs 2 minutes of traffic |
 
-## 4. Recording the backup video
-
-The brief asks for a short screen recording of a full pipeline run, in case the live demo fails.
-1. Close notifications. Use GNOME's recorder (**Ctrl + Shift + Alt + R**; press again to stop), or OBS.
-2. Record demo steps 2–5 in one take: the push, the Jenkins stages, Argo CD, the canary in Rollouts, the
-   app refresh, then Grafana and Kibana. That's about 8–10 minutes. Record the rollback (step 6) as a
-   second clip.
-3. Keep the video outside the repo (GitHub rejects large files). Upload it wherever the course asks.
-
-## 5. After the demo
+## 4. After the demo
 
 - Revert any demo commits still in `deploy/` (`faultErrorRate`, `loadgen`, the degraded adapter).
 - To free the laptop, stop the stacks. State is kept:
@@ -94,9 +84,9 @@ The brief asks for a short screen recording of a full pipeline run, in case the 
     loopserve-mlflow loopserve-vault loopserve-control-plane
   ```
 
-## 6. Viva preparation
+## 5. Q&A preparation
 
-Each member is examined on their own understanding of the whole system. Read
+Both of us should be able to explain the whole system. Read
 [PROJECT_GUIDE.md](PROJECT_GUIDE.md) (plain-language walk-through, folder by folder) and the report.
 Questions worth rehearsing:
 - What happens, stage by stage, between `git push` and the change appearing in the browser? Which

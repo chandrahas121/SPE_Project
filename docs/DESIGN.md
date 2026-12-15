@@ -32,37 +32,23 @@ Every request is observable by version in Kibana and Grafana.
 - GPU inference. Serving is CPU llama.cpp; the laptop GPU is used only for training.
 - Arbitrary user databases. The schema is fixed and versioned.
 
-### 1.1 Grading map (CSE 816 capstone rubric, 25 marks)
+### 1.1 Grading map (CSE 816 final project guidelines, 30 marks)
 
-From `SPE_Capstone_Project.docx` §8. The rubric is tool-agnostic: each stage must be present, automated and sound,
-and **the pipeline must genuinely run during the viva** (recordings alone don't earn the deployment and
-observability marks).
+From `FinalProjectGuidelinesAndEvaluationCriteria.pdf`, the brief we follow. The report goes to the LMS as one
+PDF per team named after the team (CodeBreakers), with the GitHub and Docker Hub links; source code isn't uploaded.
 
-| Criterion | Marks | LoopServe evidence | Status |
+| Rubric item | Marks | LoopServe component | Status |
 |---|---|---|---|
-| Proposal & architecture design | 3 | This document (HLD §3, LLD §5–6); report with architecture diagram (`docs/report/`) | ✅ |
-| Version control & team collaboration | 2 | GitHub, conventional commits; both members commit under their own accounts (app/ML vs platform) | ✅ |
-| CI/CD pipeline (automated build/test/deploy) | 4 | Webhook → Jenkins (JCasC): guard → tests in the image build → Trivy → Docker Hub → GitOps commit → Argo CD → verify | ✅ |
-| Containerization & Kubernetes orchestration | 5 | Multi-stage Docker image, Compose stacks, kind, Helm chart, Argo Rollouts canary, HPA, Traefik | ✅ |
-| Configuration management / IaC | 2 | `ansible/site.yml` (12 tagged, idempotent roles), Helm, JCasC | ✅ |
-| Monitoring & observability | 3 | Prometheus + Grafana (SLO/canary dashboard), ELK + Filebeat + Kibana dashboard, version labels on every signal | ✅ |
-| Cutting-edge extension (≥ 1 required) | 4 | Argo CD GitOps + Argo Rollouts canary with an answer-quality gate; HashiCorp Vault; MLflow lineage; Trivy gate | ✅ |
-| Report, live demo & individual viva | 2 | Report + contribution statement (`docs/report/`, PDFs built into `reports/`); demo runbook `docs/DEMO.md` | 🚧 Phase 5 |
-
-Other requirements from the brief: laptop-only on a local cluster ✅; minimum specs documented (README) ✅;
-a screen-recorded backup of a full pipeline run (📋, recorded by the team); signed contribution statement
-(📋, drafted in `docs/report/CONTRIBUTIONS.md`, to be signed).
-
----|---|---|---|
-| Working pipeline: webhook → Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile`, ngrok webhook, Docker Hub, Argo CD, kind | ✅ (webhook live since Dec 6; push → promoted through the canary in ~6 min) |
-| Change visible after refresh | ↑ | Release note in the UI and the `/api/version` header (`app_version`, `revision`) | ✅ |
-| Logs in ELK + Kibana dashboard | ↑ | JSON logs → Filebeat → Elasticsearch → Kibana dashboard | ✅ |
-| Docker Compose | ↑ | Local stack (`docker-compose.yml`) and host infra stacks (Jenkins, ELK, Vault, MLflow, artifact server) | ✅ |
-| Ansible | ↑ / 3 | `ansible/site.yml`: 12 modular, tagged roles that provision the whole platform; idempotent (changed=0 on a running platform) | ✅ |
+| Working pipeline: a push triggers Jenkins → tests → Docker Hub → deploy | 20 | `Jenkinsfile` (`githubPush()`), ngrok webhook, Docker Hub, Argo CD, kind | ✅ (push → live through the canary in ~5 min) |
+| Change visible after refresh | ↑ | Release note in the UI and the version panel (`app_version`, `revision`) | ✅ |
+| Logs in ELK + Kibana dashboard | ↑ | JSON logs → **Filebeat** → Elasticsearch → Kibana dashboard. Filebeat replaces Logstash (allowed "if justified"): the logs are already JSON, Filebeat decodes them and adds Kubernetes metadata, and it runs in 192 MiB where Logstash needs a ~1 GB JVM heap. Justification in the report §3 | ✅ |
+| Docker Compose | ↑ | Dev stack (`docker-compose.yml`) and host stacks (Jenkins, ELK, Vault, MLflow, artifact server) | ✅ |
+| Ansible | ↑ / 3 | `ansible/site.yml`: 12 modular, tagged roles that provision the whole platform; idempotent (changed=0) | ✅ |
 | Kubernetes | ↑ | kind cluster, Helm chart, Argo CD, Argo Rollouts canary | ✅ |
 | Vault, Ansible roles, HPA | 3 | Vault (Jenkins via AppRole + JCasC, pods via Agent Injector + Kubernetes auth), modular roles, HPA on the Rollout | ✅ |
-| Innovation | 2 | ML-aware canary (golden-question analysis that proves it graded the canary), version-labelled telemetry, verifiable-reward self-training, model warm-up before readiness | ✅ |
-| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, external benchmarks (Spider dev, BIRD mini-dev), MLflow lineage, adapter registry | ✅ (adapters trained 0.629 → 0.971 and gated in the canary; MLflow lineage of both runs) / 📋 (external benchmarks) |
+| Live patching (encouraged) | — | Canary updates replace pods while traffic keeps flowing; measured with continuous traffic during two updates (§8) | ✅ |
+| Innovation | 2 | ML-aware canary (golden-question analysis that proves it graded the canary), version-labelled telemetry, tests inside the image build, model warm-up before readiness | ✅ |
+| Domain / MLOps | 5 | Evaluation harness, offline gate, rejection sampling + LoRA, MLflow lineage, adapters gated in the canary | ✅ (0.629 → 0.971 served accuracy) |
 
 ---
 
@@ -632,7 +618,7 @@ to several heavy desktop apps.
 | 2 | Jenkins (JCasC) + ngrok webhook; Docker Hub; kind + ingress; Helm chart; Argo CD; Prometheus/Grafana; ELK + Filebeat + Kibana dashboard | **Nov 25** | ✅ Dec 4 (webhook registration 🚧: the repo owner adds it) |
 | 3 | Argo Rollouts canary + AnalysisTemplates (SLO + golden Job); rollback demos (fault injection, degraded adapter); Grafana dashboards; HPA + loadgen; external benchmark harness + base-model baselines (Spider dev, BIRD mini-dev) | **Dec 2** | ✅ Dec 8 except the benchmark harness (📋); committed locally, not yet pushed |
 | 4 | Vault (Jenkins + Agent Injector); Ansible roles for the whole platform; MLflow server with the trained runs | **Dec 6** | ✅ Dec 10. Dropped: `Jenkinsfile.train` and Cosign (no training; existing adapters used), MinIO (community images discontinued) |
-| 5 | Report (4–6 pages) + contribution statement, demo runbook, screenshots, demo rehearsal, backup recording | Dec 7+ | 🚧 report, statement, runbook and screenshots done; full end-to-end check Dec 15 (below). Left: roll numbers, signatures, backup recording |
+| 5 | Report (LaTeX, `docs/report/CodeBreakers.tex`), demo runbook, screenshots, end-to-end check, zero-downtime check | Dec 7+ | ✅ Dec 15; the team builds the PDF and submits it on the LMS |
 
 Ordering principle: the delivery pipeline (most of the rubric) comes first, so the ML work can slip without
 putting the core marks at risk.
