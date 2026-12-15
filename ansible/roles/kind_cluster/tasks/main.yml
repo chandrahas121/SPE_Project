@@ -29,3 +29,42 @@
   delay: 6
   register: node_ready
   until: node_ready.rc == 0
+
+# Pods can come back from a stop with service-account tokens the API server rejects ("Unauthorized"):
+# seen 2026-12-15 after the laptop booted with its clock 5.5 h fast (dual boot writes local time to the
+# hardware clock) and NTP then set it back, so the tokens issued at boot were "not yet valid". CoreDNS
+# and the controllers crash-looped. The symptom is CoreDNS never becoming available; when that
+# happens, recreate the pods so they get fresh tokens. LoopServe's pods wait for the argocd role,
+# because their vault-agent init needs Vault and the injector first.
+- name: Check that CoreDNS can talk to the API server
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} -n kube-system wait --for=condition=Available
+    deployment/coredns --timeout=120s
+  register: coredns_ready
+  changed_when: false
+  failed_when: false
+
+- name: Remember whether the pods need fresh tokens
+  ansible.builtin.set_fact:
+    kind_stale_pods: "{{ coredns_ready.rc != 0 }}"
+
+- name: List namespaces
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} get namespaces -o jsonpath={.items[*].metadata.name}
+  register: kind_namespaces
+  changed_when: false
+  when: kind_stale_pods
+
+- name: Recreate pods so they get fresh service-account tokens
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} delete pods --all --namespace {{ item }} --wait=false
+  loop: "{{ kind_namespaces.stdout.split() | difference(['loopserve']) }}"
+  when: kind_stale_pods
+  changed_when: true
+
+- name: Wait for CoreDNS again
+  ansible.builtin.command: >-
+    kubectl --context {{ kube_context }} -n kube-system wait --for=condition=Available
+    deployment/coredns --timeout=180s
+  changed_when: false
+  when: kind_stale_pods

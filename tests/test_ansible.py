@@ -202,3 +202,26 @@ def test_logging_existing_runs_is_idempotent():
     assert "../../train:/app/train:ro" in job["volumes"]
     (log_task,) = [t for t in role_tasks("mlflow") if "ansible.builtin.command" in t]
     assert log_task["changed_when"] == "'logged as mlflow run' in log_runs.stdout"
+
+
+def test_stale_pod_tokens_are_replaced():
+    # On 2026-12-15 the laptop booted with its clock 5.5 h fast and NTP set it back: the pods'
+    # service-account tokens were "not yet valid", the API server answered "Unauthorized", and CoreDNS
+    # and the controllers crash-looped. The playbook detects that and recreates the pods.
+    kind = {t["name"]: t for t in role_tasks("kind_cluster")}
+    check = kind["Check that CoreDNS can talk to the API server"]
+    assert check["failed_when"] is False  # a failure is the signal, not an error
+    assert kind["Remember whether the pods need fresh tokens"]["ansible.builtin.set_fact"] == {
+        "kind_stale_pods": "{{ coredns_ready.rc != 0 }}"
+    }
+    recreate = kind["Recreate pods so they get fresh service-account tokens"]
+    assert recreate["when"] == "kind_stale_pods"
+    assert "delete pods --all" in recreate["ansible.builtin.command"]
+    assert "difference(['loopserve'])" in recreate["loop"]  # those need Vault's injector first
+    # LoopServe's pods are recreated once Vault and the artifact server are back.
+    argocd = {t["name"]: t for t in role_tasks("argocd")}
+    app = argocd["Recreate the LoopServe pods when their tokens are stale"]
+    assert "--namespace loopserve" in app["ansible.builtin.command"]
+    assert app["when"] == "kind_stale_pods | default(false)"
+    order = {role: i for i, role in enumerate(ROLES)}
+    assert order["vault"] < order["argocd"] and order["artifacts"] < order["argocd"]
